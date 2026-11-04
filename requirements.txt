@@ -1,1 +1,47 @@
-﻿
+# ============================================================
+#  Shorts Bot — Python Dependencies
+# ============================================================
+
+# Core
+requests>=2.31.0
+python-dotenv>=1.0.0
+pyyaml>=6.0.1
+apscheduler>=3.10.4
+
+# Telegram approval bot
+python-telegram-bot>=20.7
+
+# YouTube upload
+google-api-python-client>=2.111.0
+google-auth-oauthlib>=1.2.0
+google-auth-httplib2>=0.2.0
+
+# Game discovery
+# IGDB uses plain requests (no extra package needed)
+praw>=7.7.1              # Reddit (optional)
+pytrends>=4.9.2          # Google Trends (optional)
+
+# Video processing
+scenedetect[opencv]>=0.6.3
+moviepy>=1.0.3
+ffmpeg-python>=0.2.0
+
+# Image / thumbnail
+pillow>=10.2.0
+
+# Voice / TTS
+edge-tts>=6.1.9
+
+# Captions (optional — heavy install, comment out if not needed)
+# faster-whisper>=1.0.0
+
+# LLM — Groq (free cloud API, replaces local Ollama)
+groq>=0.9.0
+
+# Web dashboard (optional, Step 9)
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+
+# Testing
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
