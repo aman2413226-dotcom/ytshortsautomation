@@ -1,0 +1,31 @@
+# Environment
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Data / generated files
+data/db.sqlite
+data/raw/
+data/clips/
+data/output/
+data/logs/
+
+# Assets (add your own files, don't commit binaries)
+assets/music/*.mp3
+assets/music/*.wav
+
+# Credentials
+token.json
+client_secret*.json
+
+# OS
+.DS_Store
+Thumbs.db
+
