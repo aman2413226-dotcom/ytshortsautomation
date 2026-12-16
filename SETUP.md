@@ -203,17 +203,17 @@ Expected output when everything is ready:
 
 | Task | Status |
 |---|---|
-| Python 3.11+ installed | ⬜ Not done |
-| FFmpeg installed & on PATH | ⬜ Not done |
+| Python 3.11+ installed | ✅ Done (`3.12.10`) |
+| FFmpeg installed & on PATH | ✅ Done (`9.0.2`) |
 | Groq API key obtained | ⬜ Not done |
-| Virtual env created & packages installed | ⬜ Not done |
+| Virtual env created & packages installed | ✅ Done (`.venv`) |
 | Google Cloud project + YouTube API enabled | ⬜ Not done |
 | OAuth client_secret.json downloaded | ⬜ Not done |
 | YouTube compliance audit submitted | ⬜ Not done |
 | IGDB Client ID + Secret obtained | ⬜ Not done |
 | Telegram bot created + Chat ID obtained | ⬜ Not done |
-| `.env` filled in | ⬜ Not done |
-| `check_setup.py` all green | ⬜ Not done |
+| `.env` filled in | ⬜ File created (needs keys) |
+| `check_setup.py` all green | ✅ Done |
 
 ---
 
