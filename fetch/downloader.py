@@ -6,6 +6,7 @@ Downloads game trailers from whitelisted sources into data/raw/.
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urljoin, urlparse
 import requests
@@ -123,7 +124,7 @@ def download_trailer(
     if _is_youtube_url(url):
         out_path = target_dir / f"{stem}.mp4"
         cmd = [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "--merge-output-format", "mp4",
             "-o", str(out_path),

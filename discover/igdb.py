@@ -123,14 +123,14 @@ def fetch_igdb_games(limit: int = 25, use_cache: bool = True) -> list[Game]:
 
     now = datetime.now(timezone.utc)
     start_ts = int((now - timedelta(days=14)).timestamp())
-    end_ts = int((now + timedelta(days=60)).timestamp())
+    end_ts = int((now + timedelta(days=90)).timestamp())
 
     query = (
         "fields name,first_release_date,hypes,follows,total_rating_count,"
         "platforms.abbreviation,involved_companies.publisher,"
         "involved_companies.company.name,videos.video_id; "
         f"where first_release_date >= {start_ts} & first_release_date <= {end_ts} "
-        "& category = 0; "
+        "& game_type = 0; "
         "sort hypes desc; "
         f"limit {limit};"
     )

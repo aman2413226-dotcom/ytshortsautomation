@@ -109,32 +109,59 @@ def expire_stale_videos(
 def cleanup_disk(
     data_dir: Optional[Path] = None,
     *,
+    queue: Optional[VideoQueue] = None,
     raw_max_age_hours: float = 24.0,
+    clips_max_age_hours: float = 24.0,
     cache_max_age_days: float = 7.0,
 ) -> int:
     """
-    Remove leftover raw downloads and stale API cache files.
+    Remove leftover raw downloads, old intermediate clips, stale API cache files,
+    and output MP4/JPG files for already published/rejected/failed videos.
     Returns the count of deleted files.
     """
     base = data_dir or cfg.data_dir
     now_ts = time.time()
     deleted = 0
 
-    raw_dir = base / "raw"
-    if raw_dir.exists():
-        cutoff = now_ts - (raw_max_age_hours * 3600)
-        for item in raw_dir.iterdir():
-            if item.is_file() and item.stat().st_mtime < cutoff:
-                item.unlink(missing_ok=True)
-                deleted += 1
+    for sub_name, max_age_sec in (
+        ("raw", raw_max_age_hours * 3600),
+        ("clips", clips_max_age_hours * 3600),
+        ("cache", cache_max_age_days * 86400),
+    ):
+        sub_dir = base / sub_name
+        if sub_dir.exists():
+            for item in sub_dir.iterdir():
+                if item.is_file() and (now_ts - item.stat().st_mtime) > max_age_sec:
+                    try:
+                        item.unlink(missing_ok=True)
+                        deleted += 1
+                    except OSError:
+                        pass
 
-    cache_dir = base / "cache"
-    if cache_dir.exists():
-        cutoff = now_ts - (cache_max_age_days * 86400)
-        for item in cache_dir.iterdir():
-            if item.is_file() and item.stat().st_mtime < cutoff:
-                item.unlink(missing_ok=True)
-                deleted += 1
+    if queue is not None:
+        done_statuses = (
+            VideoStatus.PUBLISHED.value,
+            VideoStatus.REJECTED.value,
+            VideoStatus.FAILED.value,
+            VideoStatus.EXPIRED.value,
+        )
+        placeholders = ",".join("?" for _ in done_statuses)
+        with db_session(queue.db_path) as conn:
+            rows = conn.execute(
+                f"SELECT file_path, thumb_path FROM videos WHERE status IN ({placeholders})",
+                done_statuses,
+            ).fetchall()
+        for row in rows:
+            for col in ("file_path", "thumb_path"):
+                p_str = row[col]
+                if p_str:
+                    p = Path(p_str)
+                    if p.exists():
+                        try:
+                            p.unlink(missing_ok=True)
+                            deleted += 1
+                        except OSError:
+                            pass
 
     if deleted:
         log.info("Disk cleanup removed %d old file(s).", deleted)

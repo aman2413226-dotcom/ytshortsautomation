@@ -30,7 +30,7 @@ IGDB is powered by Twitch, so you create a Twitch developer app:
 ### Get the Bot Token
 1. Open Telegram and search for **@BotFather**.
 2. Send `/newbot`.
-3. Choose a display name (e.g. `Shorts Bot`) and a username ending in `bot` (e.g. `my_shorts_approval_bot`).
+3. Choose a display name (e.g. `Shorts Bot`) and a username ending in `bot` (e.g. `peaceby_my_shorts_approval_bot`).
 4. Copy the **HTTP API token** it gives you.
 
 ### Get your Chat ID

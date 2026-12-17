@@ -5,6 +5,7 @@ buttons and updates video statuses/titles in SQLite asynchronously.
 """
 
 import asyncio
+import html
 from pathlib import Path
 from typing import Optional
 
@@ -50,13 +51,15 @@ def build_review_keyboard(video_id: int) -> InlineKeyboardMarkup:
 
 
 def _format_caption(video: Video) -> str:
-    title = video.title or video.game_name
-    pub = video.publisher or "Unknown"
+    game = html.escape(video.game_name)
+    title = html.escape(video.title or video.game_name)
+    pub = html.escape(video.publisher or "Unknown")
+    tpl = html.escape(video.template)
     return (
-        f"🎮 *Video #{video.id}*: {video.game_name}\n"
-        f"📝 *Title*: {title}\n"
-        f"🏢 *Publisher*: {pub}\n"
-        f"🎬 *Template*: {video.template}"
+        f"🎮 <b>Video #{video.id}</b>: {game}\n"
+        f"📝 <b>Title</b>: {title}\n"
+        f"🏢 <b>Publisher</b>: {pub}\n"
+        f"🎬 <b>Template</b>: {tpl}"
     )[:1024]
 
 
@@ -77,14 +80,14 @@ async def send_preview(video: Video, bot: Optional[Bot] = None) -> bool:
                 chat_id=cfg.telegram_chat_id,
                 video=f,
                 caption=caption,
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 reply_markup=keyboard,
             )
     else:
         await client.send_message(
             chat_id=cfg.telegram_chat_id,
             text=caption,
-            parse_mode="Markdown",
+            parse_mode="HTML",
             reply_markup=keyboard,
         )
 
@@ -156,6 +159,9 @@ async def handle_callback(
             await _edit_reply(query, msg)
         elif action == "reject":
             v = queue.reject_video(video_id)
+            for p_str in (v.file_path, v.thumb_path):
+                if p_str:
+                    Path(p_str).unlink(missing_ok=True)
             msg = f"❌ Rejected #{v.id}: {v.game_name}\nSlot freed — Stock: {queue.stock_count()}/{queue.max_stock}"
             await _edit_reply(query, msg)
         elif action == "edit_title":

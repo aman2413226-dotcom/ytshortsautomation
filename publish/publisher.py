@@ -4,6 +4,7 @@ Daily publisher job: takes the oldest approved video, uploads it to YouTube,
 updates SQLite status, and alerts on Telegram if the queue is empty or fails.
 """
 
+from pathlib import Path
 from typing import Optional
 
 from core.logger import get_logger
@@ -60,10 +61,18 @@ def publish_next_approved(
             f"YouTube ID: {youtube_id}\n"
             f"Publish at: {publish_at}"
         )
-        return published
 
     except Exception as exc:
         log.error("Publisher failed for video #%d: %s", video.id, exc)
         q.transition_status(video.id, VideoStatus.FAILED, error=str(exc))
         send_alert_sync(f"❌ Upload failed for video #{video.id} ({video.game_name}): {exc}")
         raise
+
+    # Remove local rendered MP4/JPG once safely uploaded to YouTube (best-effort on Windows)
+    for p_str in (published.file_path, published.thumb_path):
+        if p_str:
+            try:
+                Path(p_str).unlink(missing_ok=True)
+            except OSError:
+                pass
+    return published

@@ -22,6 +22,7 @@ praw>=7.7.1              # Reddit (optional)
 pytrends>=4.9.2          # Google Trends (optional)
 
 # Video processing
+yt-dlp>=2024.12.0
 scenedetect[opencv]>=0.6.3
 moviepy>=1.0.3
 ffmpeg-python>=0.2.0

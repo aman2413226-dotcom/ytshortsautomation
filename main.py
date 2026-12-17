@@ -149,7 +149,7 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
 
     def hardened_producer() -> None:
         expire_stale_videos(queue)
-        cleanup_disk()
+        cleanup_disk(queue=queue)
         if not queue.can_produce():
             log.info("Producer: stock full (%d/%d), skipping.", queue.stock_count(), queue.max_stock)
             return
