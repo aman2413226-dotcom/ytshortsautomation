@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import NetworkError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -220,6 +221,13 @@ async def handle_title_reply(
         await update.message.reply_text(f"⚠️ Could not update title: {exc}")
 
 
+async def _handle_bot_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if isinstance(context.error, NetworkError):
+        log.warning("Telegram polling network hiccup: %s", context.error)
+    else:
+        log.error("Telegram bot error: %s", context.error)
+
+
 def create_application(queue: Optional[VideoQueue] = None) -> Application:
     """Build the python-telegram-bot Application wired to `queue`."""
     if not is_telegram_configured():
@@ -239,6 +247,7 @@ def create_application(queue: Optional[VideoQueue] = None) -> Application:
             lambda u, c: handle_title_reply(u, c, q),
         )
     )
+    app.add_error_handler(_handle_bot_error)
     return app
 
 

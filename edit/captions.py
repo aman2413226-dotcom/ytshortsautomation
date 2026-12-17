@@ -5,6 +5,7 @@ script (never misspelled by ASR), timings come from Whisper (if installed)
 or edge-tts WordBoundary, and two sentences are NEVER joined in one caption.
 """
 
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 from typing import Iterable, Optional
@@ -52,46 +53,105 @@ def extract_whisper_word_timings(audio_path: Path, model_size: str = "tiny") -> 
     return timings
 
 
+def _norm_token(token: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (token or "").lower())
+
+
 def align_script_to_timings(script_text: str, timed_words: list[dict]) -> list[list[dict]]:
     """
-    Map script words (preserving exact spelling & sentence boundaries) onto
-    `timed_words` (`offset_s`, `duration_s`). Returns a list of sentences,
-    where each sentence is a list of word-timing dicts.
+    Align script words (preserving exact spelling & sentence boundaries) onto
+    Whisper `timed_words` (`offset_s`, `duration_s`, `text`) by matching text
+    via SequenceMatcher, not blind index position.
+    Keeps every script word, keeps times monotonic, and never crosses sentences.
     """
     sentences = split_sentences(script_text)
     if not sentences or not timed_words:
         return []
 
-    result: list[list[dict]] = []
-    idx = 0
-    total_timings = len(timed_words)
+    # Flatten script words while remembering which sentence each word belongs to
+    script_words: list[tuple[int, str]] = []
+    for s_idx, sent in enumerate(sentences):
+        for w in sent.split():
+            if w:
+                script_words.append((s_idx, w))
 
-    for sent in sentences:
-        words = [w for w in sent.split() if w]
-        sent_events: list[dict] = []
-        for w in words:
-            if idx < total_timings:
-                t = timed_words[idx]
-                sent_events.append(
-                    {
-                        "offset_s": float(t["offset_s"]),
-                        "duration_s": float(t["duration_s"]),
-                        "text": w,
-                    }
-                )
-                idx += 1
-            elif sent_events:
-                prev = sent_events[-1]
-                sent_events.append(
-                    {
-                        "offset_s": prev["offset_s"] + prev["duration_s"],
-                        "duration_s": 0.25,
-                        "text": w,
-                    }
-                )
-        if sent_events:
-            result.append(sent_events)
-    return result
+    if not script_words:
+        return []
+
+    # Build normalized token streams; split hyphenated script words (e.g. "next-gen")
+    # onto matching sub-tokens while keeping the original script word intact.
+    script_norm = [_norm_token(w) for _, w in script_words]
+    whisper_norm = [_norm_token(t.get("text", "")) for t in timed_words]
+
+    # Map each script word index -> (offset_s, duration_s) from matched Whisper tokens
+    matched: dict[int, tuple[float, float]] = {}
+    matcher = SequenceMatcher(None, script_norm, whisper_norm, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                tw = timed_words[j1 + k]
+                matched[i1 + k] = (float(tw["offset_s"]), max(0.05, float(tw["duration_s"])))
+        elif tag == "replace":
+            # Handle hyphenated script words split by Whisper (e.g. "next-gen" -> "next", "gen")
+            # or a 1-to-many / many-to-many span by matching sub-tokens or spanning the window
+            if (i2 - i1) == 1 and (j2 - j1) >= 1:
+                first_tw = timed_words[j1]
+                last_tw = timed_words[j2 - 1]
+                start_t = float(first_tw["offset_s"])
+                end_t = float(last_tw["offset_s"]) + max(0.05, float(last_tw["duration_s"]))
+                matched[i1] = (start_t, max(0.08, end_t - start_t))
+
+    # Fill any unmatched script words (e.g. missed by Whisper or numbers) monotonically
+    total_end = float(timed_words[-1]["offset_s"]) + max(0.25, float(timed_words[-1]["duration_s"]))
+    total_start = float(timed_words[0]["offset_s"])
+
+    assigned: list[tuple[float, float]] = [(0.0, 0.25)] * len(script_words)
+    n = len(script_words)
+
+    # First copy matched timings
+    for idx, (s_t, d_t) in matched.items():
+        assigned[idx] = (s_t, d_t)
+
+    # Interpolate contiguous unmatched spans between surrounding matched anchors
+    i = 0
+    while i < n:
+        if i in matched:
+            i += 1
+            continue
+        span_start = i
+        while i < n and i not in matched:
+            i += 1
+        span_end = i  # exclusive
+        count = span_end - span_start
+
+        left_end = (
+            assigned[span_start - 1][0] + assigned[span_start - 1][1]
+            if span_start > 0
+            else total_start
+        )
+        right_start = (
+            assigned[span_end][0]
+            if span_end < n
+            else max(left_end + 0.25 * count, total_end)
+        )
+        window = max(0.15 * count, right_start - left_end)
+        step = window / count
+        for k in range(count):
+            assigned[span_start + k] = (left_end + k * step, max(0.08, step * 0.9))
+
+    # Enforce strict monotonic order and group back by sentence
+    per_sentence: list[list[dict]] = [[] for _ in sentences]
+    prev_t = 0.0
+    for idx, (s_idx, word) in enumerate(script_words):
+        off, dur = assigned[idx]
+        if off < prev_t:
+            off = prev_t
+        per_sentence[s_idx].append(
+            {"offset_s": round(off, 3), "duration_s": round(max(0.08, dur), 3), "text": word}
+        )
+        prev_t = off + 0.02
+
+    return [g for g in per_sentence if g]
 
 
 def build_ass_captions(

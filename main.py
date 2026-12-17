@@ -263,11 +263,7 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
     def hardened_publisher() -> None:
         dry = not is_youtube_configured()
         try:
-            retry_call(
-                lambda: publish_next_approved(queue, dry_run=dry),
-                attempts=2,
-                label="publisher",
-            )
+            publish_next_approved(queue, dry_run=dry)
         except Exception as exc:
             log.error("Publisher job error: %s", exc)
 
@@ -429,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         from core.db import db_session
         from core.models import Game
         from discover.ranker import discover_and_rank
+        from edit.renderer import concat_clips, load_template
         from fetch.downloader import download_trailer
 
         with db_session(queue.db_path) as conn:
@@ -468,14 +465,18 @@ def main(argv: list[str] | None = None) -> int:
                 popularity=row["popularity"],
                 source=row["source"],
                 trailer_url=row["trailer_url"],
+                trailer_name=row["trailer_name"] if "trailer_name" in row.keys() else None,
                 publisher=row["publisher"],
                 price=row["price"],
                 platforms=row["platforms"],
+                summary=row["summary"] if "summary" in row.keys() else None,
+                genres=row["genres"] if "genres" in row.keys() else None,
+                themes=row["themes"] if "themes" in row.keys() else None,
                 score=row["score"],
             )
 
         raw_path, credit = download_trailer(game)
-        clip_count = int(load_template(args.template).get("clip_count", 1))
+        clip_count = int(load_template(cfg.default_template).get("clip_count", 1))
         segments = pick_best_segments(raw_path, top_k=clip_count)
         part_clips = []
         for idx_seg, (start_s, end_s) in enumerate(segments):

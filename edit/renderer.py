@@ -67,16 +67,23 @@ def _format_short_date(date_str: Optional[str]) -> Optional[str]:
         return date_str
 
 
-def _resolve_badge_text(game: Game, template: dict) -> str:
-    """Return 'OUT NOW' if already released, otherwise template's badge_text."""
-    tpl_name = str(template.get("name", ""))
+def _resolve_badge_text(
+    game: Game,
+    template: dict,
+    *,
+    today: Optional[date] = None,
+) -> str:
+    """Return 'OUT NOW' if released at render time, otherwise 'OUT <Mon D>'."""
     default_badge = str(template.get("badge_text", "FEATURED GAME")).upper()
-    if game.release_date and tpl_name in ("weekly_releases", "coming_soon"):
+    if game.release_date:
         try:
             rel = date.fromisoformat(game.release_date[:10])
-            today = datetime.now(timezone.utc).date()
-            if rel <= today:
+            ref = today or datetime.now(timezone.utc).date()
+            if rel <= ref:
                 return "OUT NOW"
+            short = _format_short_date(game.release_date)
+            if short:
+                return f"OUT {short.upper()}"
         except ValueError:
             pass
     return default_badge

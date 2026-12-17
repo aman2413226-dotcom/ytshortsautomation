@@ -4,6 +4,7 @@ Tests for Step 4: template loading, Pillow overlay generation, voiceover text,
 FFmpeg Short rendering with audio mixing, and raw file cleanup.
 """
 
+from datetime import date
 import subprocess
 import cv2
 from PIL import Image
@@ -27,9 +28,9 @@ def test_short_date_and_out_now_badge():
 
     tpl = load_template("weekly_releases")
     released = Game(game_id="igdb:1", name="Released Game", release_date="2020-01-01")
-    upcoming = Game(game_id="igdb:2", name="Future Game", release_date="2099-01-01")
-    assert _resolve_badge_text(released, tpl) == "OUT NOW"
-    assert _resolve_badge_text(upcoming, tpl) == "RELEASING THIS WEEK"
+    upcoming = Game(game_id="igdb:2", name="Future Game", release_date="2099-01-05")
+    assert _resolve_badge_text(released, tpl, today=date(2026, 12, 17)) == "OUT NOW"
+    assert _resolve_badge_text(upcoming, tpl, today=date(2026, 12, 17)) == "OUT JAN 5"
 
 
 def test_build_ass_captions(tmp_path):
@@ -73,6 +74,37 @@ def test_captions_never_join_two_sentences(tmp_path):
     for d in dialogues:
         assert not ("hard." in d and "It's" in d)
         assert not ("brutal." in d and "Would" in d)
+
+
+def test_captions_align_next_gen_numbers_and_missed_words(tmp_path):
+    script = "This next-gen sequel has 100 bosses. You'll love part 2!"
+    # Whisper splits "next-gen" -> "next", "gen"; misses "has"; transcribes "100" as "one hundred"
+    whisper = [
+        {"offset_s": 0.0, "duration_s": 0.2, "text": "This"},
+        {"offset_s": 0.2, "duration_s": 0.2, "text": "next"},
+        {"offset_s": 0.4, "duration_s": 0.2, "text": "gen"},
+        {"offset_s": 0.6, "duration_s": 0.3, "text": "sequel"},
+        # "has" missed by Whisper
+        {"offset_s": 1.1, "duration_s": 0.2, "text": "one"},
+        {"offset_s": 1.3, "duration_s": 0.2, "text": "hundred"},
+        {"offset_s": 1.5, "duration_s": 0.3, "text": "bosses"},
+        {"offset_s": 2.1, "duration_s": 0.3, "text": "You'll"},
+        {"offset_s": 2.4, "duration_s": 0.2, "text": "love"},
+        {"offset_s": 2.6, "duration_s": 0.2, "text": "part"},
+        {"offset_s": 2.8, "duration_s": 0.3, "text": "2"},
+    ]
+    groups = align_script_to_timings(script, whisper)
+    assert len(groups) == 2
+
+    flat = [w for g in groups for w in g]
+    assert [w["text"] for w in flat] == [
+        "This", "next-gen", "sequel", "has", "100", "bosses.",
+        "You'll", "love", "part", "2!",
+    ]
+    # Times must remain strictly increasing
+    offsets = [w["offset_s"] for w in flat]
+    assert offsets == sorted(offsets)
+    assert all(offsets[i] < offsets[i + 1] for i in range(len(offsets) - 1))
 
 
 def test_pick_cuts_for_duration(tmp_path):

@@ -247,16 +247,16 @@ class VideoQueue:
             ).fetchall()
             return {row["publish_at"] for row in rows if row["publish_at"]}
 
-    def next_approved_video(self, today: Optional[date] = None) -> Optional[Video]:
+    def list_approved_prioritized(self, today: Optional[date] = None) -> list[Video]:
         """
-        Return the highest-priority approved video:
+        Return all approved videos sorted by publish priority:
         1. Unreleased games (release_date > today), nearest release first.
         2. Games released in the last 7 days (today - 7d <= release_date <= today), newest first.
         3. Everything else, oldest created_at first.
         """
         videos = self.list_videos(status=VideoStatus.APPROVED)
         if not videos:
-            return None
+            return []
 
         ref = today or datetime.now(timezone.utc).date()
         week_ago = ref - timedelta(days=7)
@@ -276,7 +276,12 @@ class VideoQueue:
             return (2, 0, v.created_at or "", v.id)
 
         videos.sort(key=_priority_key)
-        return videos[0]
+        return videos
+
+    def next_approved_video(self, today: Optional[date] = None) -> Optional[Video]:
+        """Return the highest-priority approved video."""
+        ranked = self.list_approved_prioritized(today=today)
+        return ranked[0] if ranked else None
 
     def mark_featured(self, game_id: str) -> None:
         """Record that a game was featured now (used for novelty scoring)."""

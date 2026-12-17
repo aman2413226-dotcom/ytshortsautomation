@@ -75,3 +75,62 @@ def test_pick_segments_and_crop_9x16(tmp_path):
         assert (w, h) == (1080, 1920)
     finally:
         cap.release()
+
+
+def test_main_clip_command_mocked(tmp_path, monkeypatch):
+    from core.config import cfg
+    from core.models import VideoStatus
+    from core.queue import VideoQueue
+    from discover.ranker import save_games_to_db
+    import fetch.downloader as dl_mod
+    import clip.scenes as scenes_mod
+    import clip.crop as crop_mod
+    import main as main_mod
+
+    db_file = tmp_path / "clip_cli.sqlite"
+    monkeypatch.setattr(cfg, "db_path", db_file)
+    monkeypatch.setattr(cfg, "data_dir", tmp_path)
+
+    q = VideoQueue(db_path=db_file, max_stock=30)
+    save_games_to_db(
+        [
+            Game(
+                game_id="steam:777",
+                name="Mocked Game",
+                trailer_url="https://video.akamai.steamstatic.com/mock.m3u8",
+                publisher="Mock Studio",
+                score=0.9,
+            )
+        ],
+        db_path=db_file,
+    )
+
+    fake_raw = tmp_path / "raw" / "steam_777.mp4"
+    fake_raw.parent.mkdir(parents=True, exist_ok=True)
+    fake_raw.write_bytes(b"raw")
+
+    monkeypatch.setattr(
+        dl_mod,
+        "download_trailer",
+        lambda game: (
+            fake_raw,
+            {
+                "source_url": game.trailer_url,
+                "publisher": game.publisher,
+                "license_note": "Official Steam Store trailer",
+            },
+        ),
+    )
+    monkeypatch.setattr(scenes_mod, "pick_best_segments", lambda p, top_k=1: [(1.0, 7.0)])
+    monkeypatch.setattr(
+        crop_mod,
+        "crop_to_vertical",
+        lambda inp, out, start, dur: (out.parent.mkdir(parents=True, exist_ok=True), out.write_bytes(b"clip")) and out,
+    )
+
+    rc = main_mod.main(["clip", "--game-id", "steam:777"])
+    assert rc == 0
+    videos = q.list_videos()
+    assert len(videos) == 1
+    assert videos[0].status == VideoStatus.CLIPPED
+    assert videos[0].publisher == "Mock Studio"

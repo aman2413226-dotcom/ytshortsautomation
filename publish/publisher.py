@@ -2,7 +2,7 @@
 publish/publisher.py
 Daily publisher job: picks the highest-priority approved video, schedules it
 into the next free audience slot, refreshes hashtags, uploads to YouTube,
-and alerts on Telegram.
+and alerts on Telegram. Never auto-retries an unclear upload.
 """
 
 from datetime import datetime, timezone
@@ -29,14 +29,16 @@ def publish_next_approved(
     now: Optional[datetime] = None,
 ) -> Optional[Video]:
     """
-    Pick the highest-priority approved video, find the next free audience slot
-    within 7 days, verify it does not exceed `expires_at`, refresh hashtags,
-    upload privately with `publishAt`, and transition `scheduled -> published`.
+    Pick the highest-priority approved video whose `expires_at` is not before
+    the next free audience slot within 7 days, refresh hashtags, upload privately
+    with `publishAt`, and save `youtube_id` immediately.
     """
     q = queue or VideoQueue()
-    video = q.next_approved_video()
+    candidates = q.list_approved_prioritized(
+        today=now.date() if now is not None else None
+    )
 
-    if video is None:
+    if not candidates:
         msg = (
             f"⚠️ Publisher skipped: no approved videos in queue "
             f"(stock={q.stock_count()}/{q.max_stock})."
@@ -50,68 +52,83 @@ def publish_next_approved(
     if publish_at is None:
         msg = (
             f"⏳ No free publish slot in the next 7 days — keeping "
-            f"#{video.id} ({video.game_name}) approved."
+            f"#{candidates[0].id} ({candidates[0].game_name}) approved."
         )
         log.warning(msg)
         send_alert_sync(msg)
         return None
 
-    # Do not schedule a video after its expiry date
-    if video.expires_at:
-        slot_dt = datetime.fromisoformat(publish_at.replace("Z", "+00:00"))
-        exp_dt = datetime.fromisoformat(video.expires_at.replace("Z", "+00:00"))
-        if exp_dt.tzinfo is None:
-            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-        if slot_dt > exp_dt:
-            msg = (
-                f"⚠️ Video #{video.id} ({video.game_name}) would schedule at "
-                f"{format_slot_local(publish_at)} which is after its expiry date — skipping."
-            )
-            log.warning(msg)
-            send_alert_sync(msg)
-            return None
+    slot_dt = datetime.fromisoformat(publish_at.replace("Z", "+00:00"))
+    chosen: Optional[Video] = None
+    for candidate in candidates:
+        if candidate.expires_at:
+            exp_dt = datetime.fromisoformat(candidate.expires_at.replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if slot_dt > exp_dt:
+                # Alert, keep its files intact, and try the next approved video
+                msg = (
+                    f"⚠️ Video #{candidate.id} ({candidate.game_name}) would schedule at "
+                    f"{format_slot_local(publish_at)} after its expiry date — keeping files and trying next."
+                )
+                log.warning(msg)
+                send_alert_sync(msg)
+                continue
+        chosen = candidate
+        break
+
+    if chosen is None:
+        return None
 
     # Refresh #NewGames / #UpcomingGames based on the scheduled publish date
     updated_desc = refresh_description_hashtags(
-        video.description or "",
-        game_name=video.game_name,
-        genres=video.genres,
-        release_date=video.release_date,
+        chosen.description or "",
+        game_name=chosen.game_name,
+        genres=chosen.genres,
+        release_date=chosen.release_date,
         scheduled_at=publish_at,
     )
-    video.description = updated_desc
+    chosen.description = updated_desc
     with db_session(q.db_path) as conn:
         conn.execute(
             "UPDATE videos SET description = ? WHERE id = ?",
-            (updated_desc, video.id),
+            (updated_desc, chosen.id),
         )
 
     try:
         if dry_run:
-            youtube_id = f"DRYRUN_YT_{video.id}"
-            log.info("Dry-run upload for video #%d (%s) -> %s", video.id, video.game_name, youtube_id)
+            youtube_id = f"DRYRUN_YT_{chosen.id}"
+            log.info("Dry-run upload for video #%d (%s) -> %s", chosen.id, chosen.game_name, youtube_id)
         else:
             yt = youtube_service or get_youtube_service()
-            youtube_id = upload_short(yt, video, publish_at=publish_at)
+            youtube_id = upload_short(yt, chosen, publish_at=publish_at)
 
+        # Save youtube_id immediately as soon as upload succeeds
         q.transition_status(
-            video.id,
+            chosen.id,
             VideoStatus.SCHEDULED,
             youtube_id=youtube_id,
             publish_at=publish_at,
         )
-        published = q.transition_status(video.id, VideoStatus.PUBLISHED)
-        send_alert_sync(
-            f"🚀 Scheduled #{published.id}: {published.title or published.game_name}\n"
-            f"YouTube ID: {youtube_id}\n"
-            f"Final slot: {format_slot_local(publish_at)} ({publish_at})"
-        )
-
     except Exception as exc:
-        log.error("Publisher failed for video #%d: %s", video.id, exc)
-        q.transition_status(video.id, VideoStatus.FAILED, error=str(exc))
-        send_alert_sync(f"❌ Upload failed for video #{video.id} ({video.game_name}): {exc}")
+        log.error("Upload result unclear/failed for video #%d: %s", chosen.id, exc)
+        q.transition_status(
+            chosen.id,
+            VideoStatus.FAILED,
+            error=f"UPLOAD UNCLEAR — check YouTube Studio before re-uploading: {exc}",
+        )
+        send_alert_sync(
+            f"⚠️ Upload failed / result unclear for #{chosen.id} ({chosen.game_name}) — "
+            f"check YouTube Studio manually (will NOT auto-retry): {exc}"
+        )
         raise
+
+    published = q.transition_status(chosen.id, VideoStatus.PUBLISHED)
+    send_alert_sync(
+        f"🚀 Scheduled #{published.id}: {published.title or published.game_name}\n"
+        f"YouTube ID: {youtube_id}\n"
+        f"Final slot: {format_slot_local(publish_at)} ({publish_at})"
+    )
 
     # Remove local rendered MP4/JPG once safely uploaded to YouTube (best-effort on Windows)
     for p_str in (published.file_path, published.thumb_path):

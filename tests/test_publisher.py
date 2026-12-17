@@ -187,23 +187,68 @@ def test_priority_order_unreleased_then_recent_then_oldest(tmp_path):
     assert q.next_approved_video(today=today).id == id_old_evergreen
 
 
-def test_do_not_schedule_after_expiry_date(tmp_path, monkeypatch):
+def test_do_not_schedule_after_expiry_date_and_try_next(tmp_path, monkeypatch):
     alerts: list[str] = []
     monkeypatch.setattr(pub_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
     monkeypatch.setattr(cfg, "audience", "india")
 
     q = VideoQueue(db_path=tmp_path / "exp.sqlite", max_stock=30)
     now = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
-    mp4 = tmp_path / "short.mp4"
-    mp4.write_bytes(b"mp4")
+    exp_mp4 = tmp_path / "exp.mp4"
+    exp_mp4.write_bytes(b"exp")
+    ok_mp4 = tmp_path / "ok.mp4"
+    ok_mp4.write_bytes(b"ok")
 
-    vid = q.enqueue_video(
+    vid_exp = q.enqueue_video(
         game_name="Expiring Soon",
         template="weekly_releases",
         status=VideoStatus.APPROVED,
-        file_path=str(mp4),
+        file_path=str(exp_mp4),
         expires_at="2026-12-17T10:00:00Z",  # before 13:30 UTC slot
     )
-    assert pub_mod.publish_next_approved(q, youtube_service=_mock_youtube_service(), now=now) is None
-    assert q.get_video(vid).status == VideoStatus.APPROVED
+    vid_ok = q.enqueue_video(
+        game_name="Still Valid",
+        template="trending_top3",
+        status=VideoStatus.APPROVED,
+        file_path=str(ok_mp4),
+        expires_at=None,
+    )
+
+    res = pub_mod.publish_next_approved(q, youtube_service=_mock_youtube_service("YT_OK"), now=now)
+    assert res is not None
+    assert res.id == vid_ok
+    assert res.status == VideoStatus.PUBLISHED
+    assert res.youtube_id == "YT_OK"
+
+    # Expired-for-slot video keeps its files and stays approved
+    assert q.get_video(vid_exp).status == VideoStatus.APPROVED
+    assert exp_mp4.exists()
     assert any("after its expiry date" in a.lower() for a in alerts)
+
+
+def test_unclear_upload_marked_and_not_retried(tmp_path, monkeypatch):
+    alerts: list[str] = []
+    monkeypatch.setattr(pub_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
+    monkeypatch.setattr(cfg, "audience", "india")
+
+    q = VideoQueue(db_path=tmp_path / "unclear.sqlite", max_stock=30)
+    mp4 = tmp_path / "short.mp4"
+    mp4.write_bytes(b"mp4")
+    vid = q.enqueue_video(
+        game_name="Unclear Game",
+        template="weekly_releases",
+        status=VideoStatus.APPROVED,
+        file_path=str(mp4),
+    )
+
+    yt = MagicMock()
+    yt.videos.return_value.insert.side_effect = TimeoutError("Socket timed out after upload")
+
+    with pytest.raises(TimeoutError):
+        pub_mod.publish_next_approved(q, youtube_service=yt)
+
+    failed = q.get_video(vid)
+    assert failed.status == VideoStatus.FAILED
+    assert "UPLOAD UNCLEAR" in (failed.error or "")
+    assert yt.videos.return_value.insert.call_count == 1
+    assert any("will not auto-retry" in a.lower() for a in alerts)

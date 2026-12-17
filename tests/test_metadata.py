@@ -81,11 +81,21 @@ def test_generate_metadata_with_groq_mock_and_credits():
 
 
 def test_generate_metadata_fallback_on_error():
-    game = Game(game_id="steam:1", name="Test Game", publisher="Studio")
-    meta = generate_metadata(game, client=_FailingLLMClient())
+    released = Game(
+        game_id="steam:1",
+        name="Test Game",
+        release_date="2020-05-01",
+        platforms="PC, PS5",
+        publisher="Studio",
+    )
+    meta = generate_metadata(released, client=_FailingLLMClient())
     assert meta["title"].startswith("Test Game")
     assert len(meta["title"]) <= 70
     assert "Test Game" in meta["hook"]
+    assert "2020" not in meta["hook"]
+    assert "PC" not in meta["hook"] and "PS5" not in meta["hook"]
+    assert "is releasing" not in meta["hook"].lower()
+    assert "is launching" not in meta["hook"].lower()
     assert "#Gaming #Shorts" in meta["description"]
 
 

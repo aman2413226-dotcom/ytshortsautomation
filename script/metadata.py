@@ -172,6 +172,26 @@ def assemble_description(
     return "\n".join(parts).strip()
 
 
+def _fallback_hook(game: Game, *, today: Optional[date] = None) -> str:
+    """Deterministic spoken fallback with no dates/platforms and accurate release tense."""
+    ref = today or datetime.now(timezone.utc).date()
+    is_released = False
+    if game.release_date:
+        try:
+            is_released = date.fromisoformat(game.release_date[:10]) <= ref
+        except ValueError:
+            is_released = False
+    if is_released:
+        return (
+            f"{game.name} is playable right now! "
+            "Jump in and see what makes it stand out. Would you try it?"
+        )
+    return (
+        f"Keep an eye on {game.name}. "
+        "It's shaping up to be one worth watching. Would you play it?"
+    )
+
+
 def generate_metadata(
     game: Game,
     *,
@@ -214,9 +234,7 @@ def generate_metadata(
             format_title(f"{game.name} — Worth Checking Out?", game.name),
         ]
     if not hook:
-        rel = f"on {game.release_date}" if game.release_date else "soon"
-        price = f"for {game.price}" if game.price else "on PC"
-        hook = f"{game.name} is launching {rel} {price}. Here is your first look!"
+        hook = _fallback_hook(game)
     if not summary:
         summary = f"Spotlight on {game.name}. Stay tuned for more upcoming and trending games!"
 
