@@ -25,6 +25,20 @@ ranking:
   novelty_window_days: 14      # skip games featured within this many days
   max_games_per_run: 1         # number of new videos to produce per run (keep at 1)
   min_score_threshold: 0.1     # ignore games with a score below this
+  min_popularity: 0.4          # skip obscure games below this popularity (0.0 - 1.0)
+  publisher_bonus: 0.12        # small score bonus for priority publishers
+  priority_publishers:
+    - "Valve"
+    - "Capcom"
+    - "Bandai Namco"
+    - "FromSoftware"
+    - "CD PROJEKT RED"
+    - "Grinding Gear Games"
+    - "Larian Studios"
+    - "Supergiant Games"
+    - "Square Enix"
+    - "SEGA"
+    - "Devolver Digital"
 
 video:
   clip_duration_min: 8         # shortest acceptable clip (seconds)

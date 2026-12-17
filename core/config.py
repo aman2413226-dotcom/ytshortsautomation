@@ -105,6 +105,11 @@ class Config:
         self.min_score_threshold: float = self._y(
             "ranking", "min_score_threshold", 0.1
         )
+        self.min_popularity: float = float(self._y("ranking", "min_popularity", 0.4))
+        self.publisher_bonus: float = float(self._y("ranking", "publisher_bonus", 0.12))
+        self.priority_publishers: list[str] = list(
+            self._y("ranking", "priority_publishers", []) or []
+        )
 
         # ── Video ─────────────────────────────────────────────────────────────
         self.clip_duration_min: int = self._y("video", "clip_duration_min", 5)

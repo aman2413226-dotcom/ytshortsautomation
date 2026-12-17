@@ -342,6 +342,10 @@ def build_parser() -> argparse.ArgumentParser:
     disc_p.add_argument("--top", type=int, default=10, help="Number of top games to print")
     disc_p.add_argument("--no-cache", action="store_true", help="Bypass API response cache")
 
+    rank_p = sub.add_parser("rank", help="Print top 20 ranked games with score reasons (no video)")
+    rank_p.add_argument("--top", type=int, default=20, help="Number of top games to print")
+    rank_p.add_argument("--no-cache", action="store_true", help="Bypass API response cache")
+
     clip_p = sub.add_parser("clip", help="Fetch trailer and crop 9:16 clip for a ranked game")
     clip_p.add_argument("--game-id", type=str, default=None, help="Specific game_id (e.g. steam:12345)")
 
@@ -422,6 +426,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {i:2d}. {g.name:<38s} score={g.score:.3f}  "
                 f"rel={rel}  src={g.source}{recent_flag}"
             )
+        print()
+    elif cmd == "rank":
+        from discover.ranker import discover_and_rank, score_breakdown
+
+        games = discover_and_rank(queue, use_cache=not args.no_cache)
+        if not games:
+            print("No games met ranking thresholds.")
+            return 0
+        print(f"\nTop {min(args.top, len(games))} ranked games:")
+        for i, g in enumerate(games[: args.top], start=1):
+            recent = queue.was_recently_featured(g.game_id)
+            _, reason = score_breakdown(g, recently_featured=recent)
+            print(f"  {i:2d}. {g.name:<36s} score={g.score:.3f}  [{reason}]")
         print()
     elif cmd == "clip":
         from clip.crop import crop_to_vertical

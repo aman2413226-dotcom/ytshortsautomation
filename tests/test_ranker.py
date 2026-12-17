@@ -91,3 +91,64 @@ def test_save_games_to_db(tmp_path):
         assert row["name"] == "Test Game"
         assert row["score"] == 0.88
         assert row["publisher"] == "Pub"
+
+
+def test_min_popularity_and_priority_publisher_bonus(tmp_path, monkeypatch):
+    from core.config import cfg
+    from discover.ranker import score_breakdown
+
+    monkeypatch.setattr(cfg, "min_popularity", 0.4)
+    monkeypatch.setattr(cfg, "priority_publishers", ["Valve", "Capcom"])
+    monkeypatch.setattr(cfg, "publisher_bonus", 0.12)
+
+    q = VideoQueue(db_path=tmp_path / "pop.sqlite", max_stock=30)
+    today = date(2026, 12, 18)
+
+    obscure = Game(game_id="steam:1", name="Obscure Indie", popularity=0.30, release_date=today.isoformat())
+    normal = Game(game_id="steam:2", name="Known Indie", popularity=0.70, release_date=today.isoformat(), publisher="Other Studio")
+    priority = Game(game_id="steam:3", name="Capcom Hit", popularity=0.70, release_date=today.isoformat(), publisher="Capcom")
+
+    ranked = rank_games([obscure, normal, priority], q, today=today)
+    assert [g.game_id for g in ranked] == ["steam:3", "steam:2"]
+    assert ranked[0].score > ranked[1].score
+    _, reason = score_breakdown(priority, today=today)
+    assert "pub=+0.12" in reason
+
+
+def test_steam_coming_soon_and_new_releases_low_popularity(monkeypatch):
+    from discover import steam as steam_mod
+
+    fake_cats = {
+        "top_sellers": {"items": [{"id": 100, "name": "Top Seller", "final_price": 2999}]},
+        "new_releases": {"items": [{"id": 200, "name": "New Release", "final_price": 499}]},
+        "coming_soon": {"items": [{"id": 300, "name": "Coming Soon", "final_price": 0}]},
+    }
+    monkeypatch.setattr(steam_mod, "_fetch_featured_categories", lambda use_cache=True: fake_cats)
+
+    games = steam_mod.fetch_steam_games(enrich_details=False, use_cache=True)
+    by_id = {g.game_id: g for g in games}
+    assert by_id["steam:100"].popularity >= 0.4
+    assert by_id["steam:200"].popularity < 0.4
+    assert by_id["steam:300"].popularity < 0.4
+
+
+def test_rank_command_prints_reasons_without_creating_videos(tmp_path, monkeypatch, capsys):
+    from core.config import cfg
+    from discover import ranker as ranker_mod
+    import main as main_mod
+
+    db_file = tmp_path / "rank_cli.sqlite"
+    monkeypatch.setattr(cfg, "db_path", db_file)
+    monkeypatch.setattr(cfg, "data_dir", tmp_path)
+
+    sample = [
+        Game(game_id="igdb:1", name="Big Title", popularity=0.9, release_date="2026-12-20", publisher="Valve", score=0.95),
+    ]
+    monkeypatch.setattr(ranker_mod, "discover_and_rank", lambda q, use_cache=True: sample)
+
+    rc = main_mod.main(["rank", "--top", "20"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Big Title" in out
+    assert "pop=0.90" in out
+    assert VideoQueue(db_path=db_file).list_videos() == []

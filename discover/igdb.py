@@ -64,8 +64,8 @@ def _parse_igdb_game(row: dict) -> Game:
     follows = float(row.get("follows") or 0)
     ratings = float(row.get("total_rating_count") or 0)
     raw_pop = hypes * 1.5 + follows + ratings
-    # Smoothly normalize to 0.0 - 1.0 (100+ signals approaches ~1.0)
-    popularity = min(1.0, raw_pop / 100.0) if raw_pop > 0 else 0.1
+    # Smoothly normalize IGDB interest (0.0 - 1.0); 0 interest stays 0.0
+    popularity = min(1.0, raw_pop / 100.0) if raw_pop > 0 else 0.0
 
     platforms_list = [
         p.get("abbreviation") or p.get("name", "")

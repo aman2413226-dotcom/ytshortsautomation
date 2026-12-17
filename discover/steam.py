@@ -88,8 +88,8 @@ def fetch_steam_games(
     data = _fetch_featured_categories(use_cache=use_cache)
     categories = [
         ("top_sellers", 1.0),
-        ("new_releases", 0.9),
-        ("coming_soon", 0.85),
+        ("new_releases", 0.30),
+        ("coming_soon", 0.25),
     ]
 
     seen: dict[int, Game] = {}

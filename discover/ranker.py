@@ -45,6 +45,42 @@ def release_proximity_score(
     return round(max(0.0, 1.0 - (days_diff / 60.0)), 4)
 
 
+def is_priority_publisher(publisher: Optional[str]) -> bool:
+    """Return True if `publisher` matches any entry in cfg.priority_publishers."""
+    if not publisher:
+        return False
+    pub_low = publisher.lower()
+    return any(p.lower() in pub_low for p in cfg.priority_publishers if p.strip())
+
+
+def score_breakdown(
+    game: Game,
+    *,
+    recently_featured: bool = False,
+    today: Optional[date] = None,
+) -> tuple[float, str]:
+    """
+    Compute `(score, reason_string)` from popularity, release proximity,
+    novelty, and optional priority_publishers bonus.
+    """
+    pop = max(0.0, min(1.0, float(game.popularity)))
+    prox = release_proximity_score(game.release_date, today=today)
+    novelty = 0.0 if recently_featured else 1.0
+    pub_bonus = cfg.publisher_bonus if is_priority_publisher(game.publisher) else 0.0
+
+    base = (0.50 * pop) + (0.30 * prox) + (0.20 * novelty) + pub_bonus
+    if recently_featured:
+        base *= 0.15
+    score = round(base, 4)
+
+    parts = [f"pop={pop:.2f}", f"prox={prox:.2f}", f"nov={novelty:.1f}"]
+    if pub_bonus > 0:
+        parts.append(f"pub=+{pub_bonus:.2f} ({game.publisher})")
+    if recently_featured:
+        parts.append("recent=x0.15")
+    return score, " ".join(parts)
+
+
 def score_game(
     game: Game,
     *,
@@ -52,18 +88,10 @@ def score_game(
     today: Optional[date] = None,
 ) -> float:
     """
-    Compute final ranking score = popularity + release proximity + novelty.
-    Games featured within the last `novelty_window_days` (default 14) lose
-    their novelty bonus and are heavily demoted so they drop down the list.
+    Compute final ranking score = popularity + release proximity + novelty + publisher bonus.
     """
-    pop = max(0.0, min(1.0, float(game.popularity)))
-    prox = release_proximity_score(game.release_date, today=today)
-    novelty = 0.0 if recently_featured else 1.0
-
-    base = (0.50 * pop) + (0.30 * prox) + (0.20 * novelty)
-    if recently_featured:
-        base *= 0.15
-    return round(base, 4)
+    score, _ = score_breakdown(game, recently_featured=recently_featured, today=today)
+    return score
 
 
 def merge_and_dedupe(games: list[Game]) -> list[Game]:
@@ -161,6 +189,8 @@ def rank_games(
     ranked: list[Game] = []
 
     for game in merged:
+        if float(game.popularity) < cfg.min_popularity:
+            continue
         recent = queue.was_recently_featured(
             game.game_id, days=cfg.novelty_window_days
         )
