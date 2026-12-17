@@ -214,6 +214,7 @@ def _has_audio_stream(video_path: Path) -> bool:
         capture_output=True,
         text=True,
         timeout=15,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return bool(res.stdout.strip())
 
@@ -238,6 +239,7 @@ def concat_clips(clip_paths: list[Path], output_path: Path) -> Path:
         capture_output=True,
         text=True,
         timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     list_file.unlink(missing_ok=True)
     if res.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
@@ -335,7 +337,10 @@ def render_short(
     ])
 
     log.info("Rendering final Short for %s -> %s", game.name, output_path.name)
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    res = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=180,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
 
     # Clean up temporary overlay PNG
     if overlay_png.exists():

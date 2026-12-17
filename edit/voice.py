@@ -24,6 +24,7 @@ from edit.captions import (
 )
 
 log = get_logger(__name__)
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def build_voiceover_text(game: Game, template_str: str | None = None) -> str:
@@ -54,6 +55,7 @@ def get_audio_duration(audio_path: Path) -> float:
         capture_output=True,
         text=True,
         timeout=15,
+        creationflags=_NO_WINDOW,
     )
     try:
         return max(0.0, float(res.stdout.strip()))
@@ -130,6 +132,7 @@ def _join_sentences_with_pauses(
                 text=True,
                 timeout=30,
                 check=True,
+                creationflags=_NO_WINDOW,
             )
 
         list_file = tmp_dir / "concat.txt"
@@ -149,6 +152,7 @@ def _join_sentences_with_pauses(
             capture_output=True,
             text=True,
             timeout=60,
+            creationflags=_NO_WINDOW,
         )
         if res.returncode != 0 or not output_path.exists():
             raise RuntimeError(f"FFmpeg audio concat failed: {res.stderr[-400:].strip()}")
@@ -167,6 +171,7 @@ def _master_voiceover(audio_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=60,
+        creationflags=_NO_WINDOW,
     )
     if res.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
         tmp_path.replace(audio_path)
@@ -193,7 +198,7 @@ def _synthesize_groq_orpheus(text: str, output_path: Path) -> bool:
         resp.write_to_file(str(wav_tmp))
         subprocess.run(
             ["ffmpeg", "-y", "-i", str(wav_tmp), "-c:a", "libmp3lame", "-b:a", "128k", str(output_path)],
-            capture_output=True, text=True, timeout=60, check=True,
+            capture_output=True, text=True, timeout=60, check=True, creationflags=_NO_WINDOW,
         )
         wav_tmp.unlink(missing_ok=True)
         return output_path.exists() and output_path.stat().st_size > 0
@@ -216,13 +221,13 @@ def _synthesize_windows_sapi(text: str, output_path: Path) -> bool:
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_script],
-            input=text, text=True, capture_output=True, timeout=60,
+            input=text, text=True, capture_output=True, timeout=60, creationflags=_NO_WINDOW,
         )
         if res.returncode != 0 or not wav_tmp.exists():
             return False
         subprocess.run(
             ["ffmpeg", "-y", "-i", str(wav_tmp), "-c:a", "libmp3lame", "-b:a", "128k", str(output_path)],
-            capture_output=True, text=True, timeout=60, check=True,
+            capture_output=True, text=True, timeout=60, check=True, creationflags=_NO_WINDOW,
         )
         wav_tmp.unlink(missing_ok=True)
         return output_path.exists() and output_path.stat().st_size > 0

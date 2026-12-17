@@ -65,7 +65,10 @@ def crop_to_vertical(
         w,
         h,
     )
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    res = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=180,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     if res.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
         raise RuntimeError(
             f"FFmpeg crop failed for {input_path.name}: {res.stderr[-500:].strip()}"

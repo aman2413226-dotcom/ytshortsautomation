@@ -96,7 +96,10 @@ def _download_hls(url: str, out_path: Path, timeout: int = 120) -> None:
             "-c", "copy",
             str(out_path),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         if res.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
             raise RuntimeError(
                 f"FFmpeg local HLS remux failed for {url}: {res.stderr[-500:].strip()}"
@@ -137,7 +140,10 @@ def download_trailer(
         cmd.extend(["-o", str(out_path), url])
         log.info("Downloading trailer via yt-dlp: %s", url)
         env = {**os.environ, "SSL_CERT_FILE": certifi.where()}
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         if res.returncode != 0 or not out_path.exists():
             raise RuntimeError(f"yt-dlp failed for {url}: {res.stderr.strip()}")
         save_source_sidecar(out_path, credit)
