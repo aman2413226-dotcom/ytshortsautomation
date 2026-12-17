@@ -58,6 +58,9 @@ def setup_logging(
         root.addHandler(file_handler)
         root.addHandler(console_handler)
 
+    # Prevent httpx from logging full Telegram Bot API URLs (which contain the bot token)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
 
 def get_logger(name: str) -> logging.Logger:
     """Return a named logger.  Call setup_logging() first."""

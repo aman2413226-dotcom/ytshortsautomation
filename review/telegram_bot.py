@@ -94,6 +94,9 @@ async def send_preview(
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=keyboard,
+                read_timeout=60,
+                write_timeout=120,
+                connect_timeout=30,
             )
     else:
         await client.send_message(

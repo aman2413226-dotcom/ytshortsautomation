@@ -8,6 +8,7 @@ import asyncio
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 from typing import Optional
 
 import edge_tts
@@ -67,7 +68,9 @@ async def _run_edge_tts_sentence(
     rate: str = "+3%",
     pitch: str = "+0Hz",
 ) -> list[dict]:
-    for boundary_mode in ("WordBoundary", "SentenceBoundary"):
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, 4):
+        boundary_mode = "WordBoundary" if attempt == 1 else "SentenceBoundary"
         try:
             kwargs = {"voice": voice, "boundary": boundary_mode}
             if rate and rate not in ("+0%", "0%"):
@@ -92,9 +95,12 @@ async def _run_edge_tts_sentence(
             if output_path.exists() and output_path.stat().st_size > 0:
                 return word_events
         except Exception as exc:
-            log.warning("edge-tts (%s) failed: %s", boundary_mode, exc)
-            if boundary_mode == "SentenceBoundary":
-                raise
+            last_exc = exc
+            log.warning("edge-tts attempt %d/3 (%s) failed: %s", attempt, boundary_mode, exc)
+            await asyncio.sleep(2.0 * attempt)
+
+    if last_exc is not None:
+        raise last_exc
     return []
 
 
@@ -222,6 +228,8 @@ def synthesize_voiceover(
         elapsed_s = 0.0
 
         for idx, sent in enumerate(sentences):
+            if idx > 0:
+                time.sleep(1.0)
             part_path = tmp_dir / f"sent_{idx}.mp3"
             events = asyncio.run(
                 _run_edge_tts_sentence(

@@ -1,17 +1,17 @@
-# Registers a Windows Task Scheduler job so Shorts Bot runs automatically at logon.
+# Registers Windows Task Scheduler jobs so Shorts Bot (producer/publisher + Telegram
+# review listener) runs automatically in the background at logon.
 # Run in PowerShell: .\install_task.ps1
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PythonExe  = Join-Path $ProjectDir ".venv\Scripts\python.exe"
-$TaskName   = "ShortsBot"
+$PythonW    = Join-Path $ProjectDir ".venv\Scripts\pythonw.exe"
+$PythonExe  = if (Test-Path $PythonW) { $PythonW } else { Join-Path $ProjectDir ".venv\Scripts\python.exe" }
 
 if (-not (Test-Path $PythonExe)) {
     Write-Error "Virtual environment python not found at $PythonExe"
     exit 1
 }
 
-$Action   = New-ScheduledTaskAction -Execute $PythonExe -Argument "main.py run" -WorkingDirectory $ProjectDir
-$Trigger  = New-ScheduledTaskTrigger -AtLogOn
+$Trigger  = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
@@ -19,12 +19,24 @@ $Settings = New-ScheduledTaskSettingsSet `
     -RestartInterval (New-TimeSpan -Minutes 5) `
     -ExecutionTimeLimit (New-TimeSpan -Days 365)
 
-Register-ScheduledTask `
-    -TaskName $TaskName `
-    -Action $Action `
-    -Trigger $Trigger `
-    -Settings $Settings `
-    -Description "Automated YouTube Game Shorts producer and daily publisher" `
-    -Force
+$Jobs = @(
+    @{ Name = "ShortsBot";       Args = "main.py run";        Desc = "Automated YouTube Game Shorts producer and daily publisher" },
+    @{ Name = "ShortsBotReview"; Args = "main.py review-bot"; Desc = "Telegram Approve/Reject/Edit Title listener for Shorts Bot" }
+)
 
-Write-Host "Registered Task Scheduler job '$TaskName'. Start it now with: Start-ScheduledTask -TaskName $TaskName"
+foreach ($Job in $Jobs) {
+    $Action = New-ScheduledTaskAction -Execute $PythonExe -Argument $Job.Args -WorkingDirectory $ProjectDir
+    Register-ScheduledTask `
+        -TaskName $Job.Name `
+        -Action $Action `
+        -Trigger $Trigger `
+        -Settings $Settings `
+        -Description $Job.Desc `
+        -Force | Out-Null
+    Write-Host "Registered Task Scheduler job '$($Job.Name)' ($($Job.Args))"
+}
+
+Write-Host ""
+Write-Host "Start both now with:"
+Write-Host "  Start-ScheduledTask -TaskName ShortsBot"
+Write-Host "  Start-ScheduledTask -TaskName ShortsBotReview"

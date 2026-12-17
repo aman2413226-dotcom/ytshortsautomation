@@ -3,12 +3,15 @@ fetch/downloader.py
 Downloads game trailers from whitelisted sources into data/raw/.
 """
 
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from urllib.parse import urljoin, urlparse
+import certifi
 import requests
 
 from core.config import cfg
@@ -127,11 +130,14 @@ def download_trailer(
             sys.executable, "-m", "yt_dlp",
             "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "--merge-output-format", "mp4",
-            "-o", str(out_path),
-            url,
         ]
+        node_bin = shutil.which("node")
+        if node_bin:
+            cmd.extend(["--js-runtimes", f"node:{node_bin}"])
+        cmd.extend(["-o", str(out_path), url])
         log.info("Downloading trailer via yt-dlp: %s", url)
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        env = {**os.environ, "SSL_CERT_FILE": certifi.where()}
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         if res.returncode != 0 or not out_path.exists():
             raise RuntimeError(f"yt-dlp failed for {url}: {res.stderr.strip()}")
         save_source_sidecar(out_path, credit)

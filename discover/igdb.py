@@ -36,7 +36,7 @@ def _get_access_token() -> Optional[str]:
 
     resp = requests.post(
         TWITCH_TOKEN_URL,
-        params={
+        data={
             "client_id": cfg.igdb_client_id,
             "client_secret": cfg.igdb_client_secret,
             "grant_type": "client_credentials",
