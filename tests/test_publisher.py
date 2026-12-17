@@ -252,3 +252,48 @@ def test_unclear_upload_marked_and_not_retried(tmp_path, monkeypatch):
     assert "UPLOAD UNCLEAR" in (failed.error or "")
     assert yt.videos.return_value.insert.call_count == 1
     assert any("will not auto-retry" in a.lower() for a in alerts)
+
+
+def test_uploading_status_before_upload_and_stuck_after_restart(tmp_path, monkeypatch):
+    alerts: list[str] = []
+    monkeypatch.setattr(pub_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
+    monkeypatch.setattr(cfg, "audience", "india")
+
+    q = VideoQueue(db_path=tmp_path / "uploading.sqlite", max_stock=30)
+    mp4 = tmp_path / "short.mp4"
+    mp4.write_bytes(b"mp4")
+
+    # 1. Verify status is UPLOADING in DB while upload_short runs
+    vid_ok = q.enqueue_video(
+        game_name="Active Upload",
+        template="weekly_releases",
+        status=VideoStatus.APPROVED,
+        file_path=str(mp4),
+    )
+    seen_statuses: list[VideoStatus] = []
+
+    def _spy_upload(yt, video, publish_at=None):
+        seen_statuses.append(q.get_video(video.id).status)
+        return "YT_SPY_1"
+
+    monkeypatch.setattr(pub_mod, "upload_short", _spy_upload)
+    res = pub_mod.publish_next_approved(q, youtube_service=MagicMock())
+    assert seen_statuses == [VideoStatus.UPLOADING]
+    assert res.status == VideoStatus.PUBLISHED
+    assert res.youtube_id == "YT_SPY_1"
+
+    # 2. Simulate crash leaving a video in UPLOADING after restart -> must alert & never re-upload
+    vid_stuck = q.enqueue_video(
+        game_name="Interrupted Upload",
+        template="weekly_releases",
+        status=VideoStatus.UPLOADING,
+        file_path=str(mp4),
+    )
+    handled = pub_mod.check_stuck_uploads(q)
+    assert len(handled) == 1
+    assert handled[0].id == vid_stuck
+    assert q.get_video(vid_stuck).status == VideoStatus.FAILED
+    assert any("check youtube studio" in a.lower() and "will not re-upload" in a.lower() for a in alerts)
+
+    # Calling publish_next_approved must not re-upload the stuck video
+    assert pub_mod.publish_next_approved(q, youtube_service=MagicMock()) is None

@@ -23,6 +23,8 @@ from edit.captions import (
     split_sentences,
 )
 
+from review.telegram_bot import send_alert_sync
+
 log = get_logger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -180,27 +182,72 @@ def _master_voiceover(audio_path: Path) -> None:
         log.debug("Voiceover mastering skipped: %s", res.stderr[-200:].strip())
 
 
-def _synthesize_groq_orpheus(text: str, output_path: Path) -> bool:
-    """Fallback 1: Groq Orpheus neural TTS (requires 1-time terms acceptance in console.groq.com)."""
-    if not cfg.groq_api_key:
+def split_text_chunks(text: str, max_chars: int = 195) -> list[str]:
+    """Split text into chunks strictly under `max_chars` (at sentence/word boundaries)."""
+    chunks: list[str] = []
+    for sent in split_sentences(text) or [text.strip()]:
+        if len(sent) <= max_chars:
+            if sent:
+                chunks.append(sent)
+            continue
+        current = ""
+        for word in sent.split():
+            candidate = f"{current} {word}".strip() if current else word
+            if len(candidate) <= max_chars:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current)
+                current = word[:max_chars]
+        if current:
+            chunks.append(current)
+    return chunks
+
+
+def _synthesize_groq_orpheus(
+    text: str,
+    output_path: Path,
+    *,
+    groq_client=None,
+) -> bool:
+    """Fallback 1: Groq Orpheus neural TTS, chunked <200 chars per request and joined."""
+    if groq_client is None and not cfg.groq_api_key:
         return False
     try:
         from groq import Groq
 
-        wav_tmp = output_path.with_suffix(".orpheus.wav")
-        client = Groq(api_key=cfg.groq_api_key)
-        resp = client.audio.speech.create(
-            model="canopylabs/orpheus-v1-english",
-            voice="troy",
-            input=text,
-            response_format="wav",
-        )
-        resp.write_to_file(str(wav_tmp))
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", str(wav_tmp), "-c:a", "libmp3lame", "-b:a", "128k", str(output_path)],
-            capture_output=True, text=True, timeout=60, check=True, creationflags=_NO_WINDOW,
-        )
-        wav_tmp.unlink(missing_ok=True)
+        client = groq_client or Groq(api_key=cfg.groq_api_key)
+        chunks = split_text_chunks(text, max_chars=195)
+        if not chunks:
+            return False
+
+        with tempfile.TemporaryDirectory(dir=output_path.parent) as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            wav_parts: list[Path] = []
+            for idx, chunk_text in enumerate(chunks):
+                wav_part = tmp_dir / f"orpheus_{idx}.wav"
+                resp = client.audio.speech.create(
+                    model="canopylabs/orpheus-v1-english",
+                    voice="troy",
+                    input=chunk_text,
+                    response_format="wav",
+                )
+                resp.write_to_file(str(wav_part))
+                wav_parts.append(wav_part)
+
+            list_file = tmp_dir / "orpheus_concat.txt"
+            list_file.write_text(
+                "\n".join(f"file '{p.resolve().as_posix()}'" for p in wav_parts) + "\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                    "-i", str(list_file), "-c:a", "libmp3lame", "-b:a", "128k",
+                    str(output_path),
+                ],
+                capture_output=True, text=True, timeout=60, check=True, creationflags=_NO_WINDOW,
+            )
         return output_path.exists() and output_path.stat().st_size > 0
     except Exception as exc:
         log.warning("Groq Orpheus TTS fallback unavailable: %s", exc)
@@ -347,10 +394,14 @@ def synthesize_voiceover(
         log.warning("edge-tts failed (%s) — trying fallback TTS.", exc)
 
     if not edge_ok:
+        # Discard any partial edge-tts timings from earlier sentences
+        sentence_groups = []
         if _synthesize_groq_orpheus(text, output_path):
             log.info("Synthesized voiceover via Groq Orpheus fallback -> %s", output_path.name)
+            send_alert_sync("⚠️ edge-tts failed — used Groq Orpheus backup voiceover.")
         elif _synthesize_windows_sapi(text, output_path):
             log.info("Synthesized voiceover via Windows SAPI5 offline fallback -> %s", output_path.name)
+            send_alert_sync("⚠️ edge-tts failed — used Windows SAPI5 offline backup voiceover.")
         else:
             raise RuntimeError("All TTS engines failed (edge-tts, Groq Orpheus, Windows SAPI5).")
 

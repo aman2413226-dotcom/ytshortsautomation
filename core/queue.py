@@ -291,13 +291,34 @@ class VideoQueue:
                 (game_id, _utc_now_iso()),
             )
 
-    def queued_game_ids(self) -> set[str]:
-        """Return all game_ids already present in `videos` (active, published, or failed)."""
+    def queued_game_ids(self, max_failures: int = 3) -> set[str]:
+        """
+        Return game_ids that should be skipped:
+        - Any game currently queued/active/scheduled/published (not failed/expired), OR
+        - Any game that has already failed `max_failures` (default 3) or more times.
+        """
         with db_session(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT game_id FROM videos WHERE game_id IS NOT NULL"
+            active_rows = conn.execute(
+                """
+                SELECT DISTINCT game_id FROM videos
+                WHERE game_id IS NOT NULL
+                  AND status NOT IN (?, ?)
+                """,
+                (VideoStatus.FAILED.value, VideoStatus.EXPIRED.value),
             ).fetchall()
-            return {row["game_id"] for row in rows if row["game_id"]}
+            skip = {row["game_id"] for row in active_rows if row["game_id"]}
+
+            failed_rows = conn.execute(
+                """
+                SELECT game_id, COUNT(*) AS cnt FROM videos
+                WHERE game_id IS NOT NULL AND status = ?
+                GROUP BY game_id
+                HAVING cnt >= ?
+                """,
+                (VideoStatus.FAILED.value, max_failures),
+            ).fetchall()
+            skip.update(row["game_id"] for row in failed_rows if row["game_id"])
+            return skip
 
     def was_recently_featured(self, game_id: str, days: Optional[int] = None) -> bool:
         """Return True if game_id was featured within the last `days` days."""

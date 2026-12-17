@@ -21,6 +21,31 @@ from script.metadata import refresh_description_hashtags
 log = get_logger(__name__)
 
 
+def check_stuck_uploads(queue: Optional[VideoQueue] = None) -> list[Video]:
+    """
+    Detect any videos still in `uploading` (e.g. after a crash/restart),
+    mark them `failed` so they are never re-uploaded automatically,
+    and alert the user to check YouTube Studio.
+    """
+    q = queue or VideoQueue()
+    stuck = q.list_videos(status=VideoStatus.UPLOADING)
+    handled: list[Video] = []
+    for v in stuck:
+        updated = q.transition_status(
+            v.id,
+            VideoStatus.FAILED,
+            error="Interrupted while uploading — check YouTube Studio manually before re-uploading.",
+        )
+        msg = (
+            f"⚠️ Video #{v.id} ({v.game_name}) was still 'uploading' after a restart — "
+            "please check YouTube Studio manually (will NOT re-upload automatically)."
+        )
+        log.warning(msg)
+        send_alert_sync(msg)
+        handled.append(updated)
+    return handled
+
+
 def publish_next_approved(
     queue: Optional[VideoQueue] = None,
     *,
@@ -30,10 +55,11 @@ def publish_next_approved(
 ) -> Optional[Video]:
     """
     Pick the highest-priority approved video whose `expires_at` is not before
-    the next free audience slot within 7 days, refresh hashtags, upload privately
-    with `publishAt`, and save `youtube_id` immediately.
+    the next free audience slot within 7 days, refresh hashtags, mark `uploading`,
+    upload privately with `publishAt`, and save `youtube_id` immediately.
     """
     q = queue or VideoQueue()
+    check_stuck_uploads(q)
     candidates = q.list_approved_prioritized(
         today=now.date() if now is not None else None
     )
@@ -95,6 +121,7 @@ def publish_next_approved(
             (updated_desc, chosen.id),
         )
 
+    q.transition_status(chosen.id, VideoStatus.UPLOADING)
     try:
         if dry_run:
             youtube_id = f"DRYRUN_YT_{chosen.id}"

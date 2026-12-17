@@ -107,6 +107,93 @@ def test_captions_align_next_gen_numbers_and_missed_words(tmp_path):
     assert all(offsets[i] < offsets[i + 1] for i in range(len(offsets) - 1))
 
 
+def test_groq_orpheus_chunks_under_200_chars(tmp_path):
+    from unittest.mock import MagicMock
+    from edit.voice import _synthesize_groq_orpheus, split_text_chunks
+
+    long_script = (
+        "This first sentence introduces a massive open-world survival adventure with base building and dynamic weather across huge biomes. "
+        "The second sentence is even longer and includes a single oversized clause with many descriptive words about crafting weapons, trading with townsfolk, exploring dungeons, and surviving nightly raids without stopping. "
+        "Would you play it?"
+    )
+    chunks = split_text_chunks(long_script, max_chars=195)
+    assert len(chunks) >= 3
+    assert all(len(c) < 200 for c in chunks)
+
+    # Create a tiny valid WAV payload to return from mocked Groq client
+    wav_sample = tmp_path / "tone.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.4", str(wav_sample)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    wav_bytes = wav_sample.read_bytes()
+
+    sent_inputs: list[str] = []
+    fake_client = MagicMock()
+
+    def _create_speech(**kwargs):
+        sent_inputs.append(kwargs["input"])
+        resp = MagicMock()
+        resp.write_to_file = lambda p: open(p, "wb").write(wav_bytes)
+        return resp
+
+    fake_client.audio.speech.create.side_effect = _create_speech
+    out_mp3 = tmp_path / "joined.mp3"
+    ok = _synthesize_groq_orpheus(long_script, out_mp3, groq_client=fake_client)
+    assert ok is True
+    assert out_mp3.exists() and out_mp3.stat().st_size > 0
+    assert len(sent_inputs) == len(chunks)
+    assert all(len(s) < 200 for s in sent_inputs)
+
+
+def test_backup_voice_discards_partial_timings_and_alerts(tmp_path, monkeypatch):
+    from edit import voice as voice_mod
+    from core.config import cfg
+
+    alerts: list[str] = []
+    monkeypatch.setattr(voice_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
+    monkeypatch.setattr(cfg, "captions_enabled", True)
+
+    calls = {"n": 0}
+
+    async def _flaky_edge(sent, part_path, chosen_voice, rate="+3%", pitch="+0Hz"):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5",
+                 "-c:a", "libmp3lame", str(part_path)],
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            return [{"offset_s": 0.0, "duration_s": 0.2, "text": "First"}]
+        raise RuntimeError("1006 disconnect on second sentence")
+
+    monkeypatch.setattr(voice_mod, "_run_edge_tts_sentence", _flaky_edge)
+
+    def _fake_orpheus(text, output_path, **kwargs):
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=330:duration=2.0",
+             "-c:a", "libmp3lame", str(output_path)],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        return True
+
+    monkeypatch.setattr(voice_mod, "_synthesize_groq_orpheus", _fake_orpheus)
+
+    out_mp3 = tmp_path / "voice.mp3"
+    ass_path = tmp_path / "subs.ass"
+    voice_mod.synthesize_voiceover(
+        "First sentence here. Second sentence follows!",
+        out_mp3,
+        captions_path=ass_path,
+    )
+
+    assert len(alerts) == 1
+    assert "backup voiceover" in alerts[0].lower()
+    ass_text = ass_path.read_text(encoding="utf-8")
+    assert "First sentence here." in ass_text
+    assert "Second sentence follows!" in ass_text
+
+
 def test_pick_cuts_for_duration(tmp_path):
     raw = tmp_path / "trailer.mp4"
     gen = subprocess.run(

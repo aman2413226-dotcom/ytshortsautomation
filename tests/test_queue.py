@@ -144,3 +144,25 @@ def test_invalid_status_transition_raises(tmp_path):
     # Cannot transition out of terminal FAILED state
     with pytest.raises(ValueError):
         q.transition_status(vid, VideoStatus.APPROVED)
+
+
+def test_failed_games_retried_up_to_3_times_while_queued_skipped(tmp_path):
+    q = VideoQueue(db_path=tmp_path / "retry_games.sqlite", max_stock=30)
+
+    # 1 and 2 failures -> still retryable (not in queued_game_ids)
+    f1 = q.enqueue_video(game_id="igdb:10", game_name="Flaky", template="weekly_releases", status=VideoStatus.FAILED)
+    assert "igdb:10" not in q.queued_game_ids()
+
+    q.enqueue_video(game_id="igdb:10", game_name="Flaky", template="weekly_releases", status=VideoStatus.FAILED)
+    assert "igdb:10" not in q.queued_game_ids()
+
+    # 3rd failure -> skipped
+    q.enqueue_video(game_id="igdb:10", game_name="Flaky", template="weekly_releases", status=VideoStatus.FAILED)
+    assert "igdb:10" in q.queued_game_ids()
+
+    # Queued or published games are always skipped
+    q.enqueue_video(game_id="igdb:20", game_name="Queued", template="weekly_releases", status=VideoStatus.AWAITING_REVIEW)
+    q.enqueue_video(game_id="igdb:30", game_name="Done", template="weekly_releases", status=VideoStatus.PUBLISHED)
+    skipped = q.queued_game_ids()
+    assert "igdb:20" in skipped
+    assert "igdb:30" in skipped

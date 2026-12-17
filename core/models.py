@@ -16,6 +16,7 @@ class VideoStatus(str, Enum):
     EDITED = "edited"
     AWAITING_REVIEW = "awaiting_review"
     APPROVED = "approved"
+    UPLOADING = "uploading"
     SCHEDULED = "scheduled"
     PUBLISHED = "published"
     REJECTED = "rejected"
@@ -45,7 +46,8 @@ VALID_TRANSITIONS: dict[VideoStatus, frozenset[VideoStatus]] = {
     VideoStatus.CLIPPED: frozenset({VideoStatus.EDITED}),
     VideoStatus.EDITED: frozenset({VideoStatus.AWAITING_REVIEW}),
     VideoStatus.AWAITING_REVIEW: frozenset({VideoStatus.APPROVED, VideoStatus.REJECTED}),
-    VideoStatus.APPROVED: frozenset({VideoStatus.SCHEDULED, VideoStatus.REJECTED}),
+    VideoStatus.APPROVED: frozenset({VideoStatus.UPLOADING, VideoStatus.SCHEDULED, VideoStatus.REJECTED}),
+    VideoStatus.UPLOADING: frozenset({VideoStatus.SCHEDULED}),
     VideoStatus.SCHEDULED: frozenset({VideoStatus.PUBLISHED}),
     VideoStatus.PUBLISHED: frozenset(),
     VideoStatus.REJECTED: frozenset(),
