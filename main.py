@@ -155,11 +155,11 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
             return
 
         from clip.crop import crop_to_vertical
-        from clip.scenes import pick_best_segments
+        from clip.scenes import pick_cuts_for_duration
         from discover.ranker import discover_and_rank
-        from edit.renderer import concat_clips, load_template, render_short
+        from edit.renderer import concat_clips, render_short
         from edit.thumbnail import generate_thumbnail
-        from edit.voice import synthesize_voiceover
+        from edit.voice import get_audio_duration, synthesize_voiceover
         from fetch.downloader import download_trailer
         from script.metadata import generate_metadata
 
@@ -181,6 +181,8 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
             template=template,
             status=VideoStatus.DISCOVERED,
             expires_at=default_expiry_iso(template),
+            release_date=game.release_date,
+            genres=game.genres,
         )
         try:
             raw_path, credit = retry_call(
@@ -189,8 +191,19 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
             queue.transition_status(vid, VideoStatus.FETCHED)
 
             meta = generate_metadata(game, template_name=template, credit=credit)
-            clip_count = int(load_template(template).get("clip_count", 1))
-            segments = pick_best_segments(raw_path, top_k=clip_count)
+
+            voice_path = cfg.data_dir / "clips" / f"{raw_path.stem}_voice.mp3"
+            captions_path = cfg.data_dir / "clips" / f"{raw_path.stem}_captions.ass"
+            retry_call(
+                lambda: synthesize_voiceover(
+                    meta["hook"], voice_path, captions_path=captions_path
+                ),
+                attempts=2,
+                label=f"voice({game.name})",
+            )
+            target_dur = max(10.0, get_audio_duration(voice_path) + 1.0)
+
+            segments = pick_cuts_for_duration(raw_path, target_duration=target_dur, min_cuts=5, max_cuts=7)
             part_clips = []
             for idx_seg, (start_s, end_s) in enumerate(segments):
                 part_path = cfg.data_dir / "clips" / f"{raw_path.stem}_part{idx_seg}_9x16.mp4"
@@ -199,24 +212,24 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
             clip_path = concat_clips(part_clips, cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4")
             queue.transition_status(vid, VideoStatus.CLIPPED)
 
-            voice_path = cfg.data_dir / "clips" / f"{raw_path.stem}_voice.mp3"
-            retry_call(
-                lambda: synthesize_voiceover(meta["hook"], voice_path),
-                attempts=2,
-                label=f"voice({game.name})",
-            )
-
             output_path = cfg.data_dir / "output" / f"{raw_path.stem}_{template}.mp4"
             retry_call(
                 lambda: render_short(
                     clip_path, game, output_path,
-                    template_name=template, voice_path=voice_path, raw_path=raw_path,
+                    template_name=template,
+                    voice_path=voice_path,
+                    captions_path=captions_path,
+                    raw_path=raw_path,
                 ),
                 attempts=2,
                 label=f"render({game.name})",
             )
             thumb_path = output_path.with_suffix(".jpg")
             generate_thumbnail(output_path, game, thumb_path)
+
+            for tmp_p in [*part_clips, clip_path, voice_path, captions_path]:
+                if tmp_p and tmp_p.exists():
+                    tmp_p.unlink(missing_ok=True)
 
             from core.db import db_session
             with db_session(queue.db_path) as conn:
@@ -470,13 +483,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Clipped video #{vid} ({game.name}) -> {clip_path}")
     elif cmd == "render":
         from clip.crop import crop_to_vertical
-        from clip.scenes import pick_best_segments
+        from clip.scenes import pick_cuts_for_duration
         from core.db import db_session
         from core.models import Game
         from discover.ranker import discover_and_rank
-        from edit.renderer import concat_clips, load_template, render_short
+        from edit.renderer import concat_clips, render_short
         from edit.thumbnail import generate_thumbnail
-        from edit.voice import synthesize_voiceover
+        from edit.voice import get_audio_duration, synthesize_voiceover
         from fetch.downloader import download_trailer
         from script.metadata import generate_metadata
 
@@ -505,28 +518,35 @@ def main(argv: list[str] | None = None) -> int:
                 popularity=row["popularity"],
                 source=row["source"],
                 trailer_url=row["trailer_url"],
+                trailer_name=row["trailer_name"] if "trailer_name" in row.keys() else None,
                 publisher=row["publisher"],
                 price=row["price"],
                 platforms=row["platforms"],
+                summary=row["summary"] if "summary" in row.keys() else None,
+                genres=row["genres"] if "genres" in row.keys() else None,
+                themes=row["themes"] if "themes" in row.keys() else None,
                 score=row["score"],
             )
 
         raw_path, credit = download_trailer(game)
         meta = generate_metadata(game, template_name=args.template, credit=credit)
 
-        clip_count = int(load_template(args.template).get("clip_count", 1))
-        segments = pick_best_segments(raw_path, top_k=clip_count)
+        voice_path = None
+        captions_path = None
+        target_dur = 14.0
+        if not args.no_voice:
+            voice_path = cfg.data_dir / "clips" / f"{raw_path.stem}_voice.mp3"
+            captions_path = cfg.data_dir / "clips" / f"{raw_path.stem}_captions.ass"
+            synthesize_voiceover(meta["hook"], voice_path, captions_path=captions_path)
+            target_dur = max(10.0, get_audio_duration(voice_path) + 1.0)
+
+        segments = pick_cuts_for_duration(raw_path, target_duration=target_dur, min_cuts=5, max_cuts=7)
         part_clips = []
         for idx_seg, (start_s, end_s) in enumerate(segments):
             part_path = cfg.data_dir / "clips" / f"{raw_path.stem}_part{idx_seg}_9x16.mp4"
             crop_to_vertical(raw_path, part_path, start_s, end_s - start_s)
             part_clips.append(part_path)
         clip_path = concat_clips(part_clips, cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4")
-
-        voice_path = None
-        if not args.no_voice:
-            voice_path = cfg.data_dir / "clips" / f"{raw_path.stem}_voice.mp3"
-            synthesize_voiceover(meta["hook"], voice_path)
 
         output_path = cfg.data_dir / "output" / f"{raw_path.stem}_{args.template}.mp4"
         render_short(
@@ -535,11 +555,16 @@ def main(argv: list[str] | None = None) -> int:
             output_path,
             template_name=args.template,
             voice_path=voice_path,
+            captions_path=captions_path,
             raw_path=raw_path,
         )
 
         thumb_path = output_path.with_suffix(".jpg")
         generate_thumbnail(output_path, game, thumb_path)
+
+        for tmp_p in [*part_clips, clip_path, voice_path, captions_path]:
+            if tmp_p and tmp_p.exists():
+                tmp_p.unlink(missing_ok=True)
 
         vid = queue.enqueue_video(
             game_id=game.game_id,
@@ -554,6 +579,8 @@ def main(argv: list[str] | None = None) -> int:
             source_url=credit["source_url"],
             publisher=credit["publisher"],
             license_note=credit["license_note"],
+            release_date=game.release_date,
+            genres=game.genres,
         )
         for st in (VideoStatus.FETCHED, VideoStatus.CLIPPED, VideoStatus.EDITED):
             queue.transition_status(vid, st)

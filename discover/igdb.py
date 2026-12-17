@@ -83,10 +83,25 @@ def _parse_igdb_game(row: dict) -> Game:
                 break
 
     trailer_url = None
-    for vid in row.get("videos") or []:
-        if isinstance(vid, dict) and vid.get("video_id"):
-            trailer_url = f"https://www.youtube.com/watch?v={vid['video_id']}"
-            break
+    trailer_name = None
+    videos = [v for v in (row.get("videos") or []) if isinstance(v, dict) and v.get("video_id")]
+    if videos:
+        # Prefer launch/release/gameplay trailers; otherwise take the newest (last) entry
+        preferred = [
+            v for v in videos
+            if any(k in (v.get("name") or "").lower() for k in ("launch", "release", "gameplay", "trailer"))
+        ]
+        chosen = preferred[-1] if preferred else videos[-1]
+        trailer_url = f"https://www.youtube.com/watch?v={chosen['video_id']}"
+        trailer_name = chosen.get("name")
+
+    genres = ", ".join(
+        g["name"] for g in (row.get("genres") or []) if isinstance(g, dict) and g.get("name")
+    ) or None
+    themes = ", ".join(
+        t["name"] for t in (row.get("themes") or []) if isinstance(t, dict) and t.get("name")
+    ) or None
+    summary = (row.get("summary") or "").strip() or None
 
     return Game(
         game_id=f"igdb:{row['id']}",
@@ -95,8 +110,12 @@ def _parse_igdb_game(row: dict) -> Game:
         popularity=round(popularity, 4),
         source="igdb",
         trailer_url=trailer_url,
+        trailer_name=trailer_name,
         publisher=publisher,
         platforms=platforms,
+        summary=summary,
+        genres=genres,
+        themes=themes,
     )
 
 
@@ -126,9 +145,10 @@ def fetch_igdb_games(limit: int = 25, use_cache: bool = True) -> list[Game]:
     end_ts = int((now + timedelta(days=90)).timestamp())
 
     query = (
-        "fields name,first_release_date,hypes,follows,total_rating_count,"
+        "fields name,summary,first_release_date,hypes,follows,total_rating_count,"
+        "genres.name,themes.name,"
         "platforms.abbreviation,involved_companies.publisher,"
-        "involved_companies.company.name,videos.video_id; "
+        "involved_companies.company.name,videos.video_id,videos.name; "
         f"where first_release_date >= {start_ts} & first_release_date <= {end_ts} "
         "& game_type = 0; "
         "sort hypes desc; "

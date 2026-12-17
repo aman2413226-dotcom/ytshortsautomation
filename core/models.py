@@ -62,9 +62,13 @@ class Game:
     popularity: float = 0.0
     source: str = "igdb"
     trailer_url: Optional[str] = None
+    trailer_name: Optional[str] = None
     publisher: Optional[str] = None
     price: Optional[str] = None
     platforms: Optional[str] = None
+    summary: Optional[str] = None
+    genres: Optional[str] = None
+    themes: Optional[str] = None
     score: float = 0.0
 
 
@@ -88,9 +92,12 @@ class Video:
     publish_at: Optional[str] = None
     youtube_id: Optional[str] = None
     error: Optional[str] = None
+    release_date: Optional[str] = None
+    genres: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Video":
+        keys = row.keys()
         return cls(
             id=row["id"],
             game_id=row["game_id"],
@@ -110,4 +117,6 @@ class Video:
             publish_at=row["publish_at"],
             youtube_id=row["youtube_id"],
             error=row["error"],
+            release_date=row["release_date"] if "release_date" in keys else None,
+            genres=row["genres"] if "genres" in keys else None,
         )

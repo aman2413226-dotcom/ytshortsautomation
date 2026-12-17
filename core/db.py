@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS videos (
     expires_at    TEXT,
     publish_at    TEXT,
     youtube_id    TEXT,
-    error         TEXT
+    error         TEXT,
+    release_date  TEXT,
+    genres        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS featured_log (
@@ -48,9 +50,13 @@ CREATE TABLE IF NOT EXISTS games (
     popularity   REAL DEFAULT 0.0,
     score        REAL DEFAULT 0.0,
     trailer_url  TEXT,
+    trailer_name TEXT,
     publisher    TEXT,
     price        TEXT,
     platforms    TEXT,
+    summary      TEXT,
+    genres       TEXT,
+    themes       TEXT,
     updated_at   TEXT NOT NULL
 );
 
@@ -94,9 +100,24 @@ def db_session(db_path: Optional[Path] = None) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Optional[Path] = None) -> Path:
-    """Create tables and indexes if they do not exist."""
+    """Create tables and indexes if they do not exist, migrating new columns safely."""
     path = Path(db_path) if db_path is not None else cfg.db_path
     with db_session(path) as conn:
         conn.executescript(SCHEMA_SQL)
+        existing_game_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(games)").fetchall()
+        }
+        for col_name in ("trailer_name", "summary", "genres", "themes"):
+            if col_name not in existing_game_cols:
+                conn.execute(f"ALTER TABLE games ADD COLUMN {col_name} TEXT")
+
+        existing_video_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(videos)").fetchall()
+        }
+        for col_name in ("release_date", "genres"):
+            if col_name not in existing_video_cols:
+                conn.execute(f"ALTER TABLE videos ADD COLUMN {col_name} TEXT")
     log.debug("Database initialized at %s", path)
     return path

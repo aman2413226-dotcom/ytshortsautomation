@@ -4,6 +4,7 @@ Builds the final 1080x1920 Short MP4 from a 9:16 clip, template YAML,
 Pillow text overlays, voiceover audio, and optional background music bed.
 """
 
+from datetime import date, datetime, timezone
 from pathlib import Path
 import subprocess
 import textwrap
@@ -55,6 +56,32 @@ def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFo
     return ImageFont.load_default()
 
 
+def _format_short_date(date_str: Optional[str]) -> Optional[str]:
+    """Format '2026-12-14' as 'Dec 14'."""
+    if not date_str:
+        return None
+    try:
+        dt = date.fromisoformat(date_str[:10])
+        return f"{dt.strftime('%b')} {dt.day}"
+    except ValueError:
+        return date_str
+
+
+def _resolve_badge_text(game: Game, template: dict) -> str:
+    """Return 'OUT NOW' if already released, otherwise template's badge_text."""
+    tpl_name = str(template.get("name", ""))
+    default_badge = str(template.get("badge_text", "FEATURED GAME")).upper()
+    if game.release_date and tpl_name in ("weekly_releases", "coming_soon"):
+        try:
+            rel = date.fromisoformat(game.release_date[:10])
+            today = datetime.now(timezone.utc).date()
+            if rel <= today:
+                return "OUT NOW"
+        except ValueError:
+            pass
+    return default_badge
+
+
 def build_overlay_image(game: Game, template: dict, output_png: Path) -> Path:
     """Render a transparent 1080x1920 RGBA overlay with badge, title, and metadata."""
     layout = template.get("layout", {})
@@ -74,11 +101,11 @@ def build_overlay_image(game: Game, template: dict, output_png: Path) -> Path:
     title_font = _load_font(int(style.get("title_font_size", 68)), bold=True)
     meta_font = _load_font(int(style.get("meta_font_size", 42)), bold=False)
 
-    # 1. Top badge pill
-    badge_text = str(template.get("badge_text", "FEATURED GAME")).upper()
+    # 1. Top badge pill (centered with exact textbbox offset)
+    badge_text = _resolve_badge_text(game, template)
     bb = draw.textbbox((0, 0), badge_text, font=badge_font)
     bw, bh = bb[2] - bb[0], bb[3] - bb[1]
-    pad_x, pad_y = 28, 14
+    pad_x, pad_y = 32, 16
     bx1 = (w - (bw + pad_x * 2)) // 2
     bx2 = bx1 + bw + pad_x * 2
     by2 = badge_y + bh + pad_y * 2
@@ -88,23 +115,20 @@ def build_overlay_image(game: Game, template: dict, output_png: Path) -> Path:
         fill=tuple(style.get("badge_bg", [220, 38, 38, 235])),
     )
     draw.text(
-        (bx1 + pad_x, badge_y + pad_y - 2),
+        (bx1 + pad_x - bb[0], badge_y + pad_y - bb[1]),
         badge_text,
         font=badge_font,
         fill=tuple(style.get("badge_fg", [255, 255, 255, 255])),
     )
 
-    # 2. Game title card (wrapped)
+    # 2. Game title card (wrapped & vertically centered)
     wrapped_lines = textwrap.wrap(game.name, width=22)[:3]
-    line_heights = []
-    max_lw = 0
-    for line in wrapped_lines:
-        lb = draw.textbbox((0, 0), line, font=title_font)
-        max_lw = max(max_lw, lb[2] - lb[0])
-        line_heights.append(lb[3] - lb[1])
+    boxes = [draw.textbbox((0, 0), line, font=title_font) for line in wrapped_lines]
+    line_heights = [b[3] - b[1] for b in boxes]
 
-    total_th = sum(line_heights) + max(0, len(wrapped_lines) - 1) * 14
-    card_pad = 28
+    line_gap_title = 16
+    total_th = sum(line_heights) + max(0, len(wrapped_lines) - 1) * line_gap_title
+    card_pad = 30
     card_x1 = margin_x
     card_x2 = w - margin_x
     card_y1 = title_y
@@ -116,31 +140,35 @@ def build_overlay_image(game: Game, template: dict, output_png: Path) -> Path:
     )
 
     cur_y = card_y1 + card_pad
-    for line, lh in zip(wrapped_lines, line_heights):
-        lb = draw.textbbox((0, 0), line, font=title_font)
-        lw = lb[2] - lb[0]
+    for line, b, lh in zip(wrapped_lines, boxes, line_heights):
+        lw = b[2] - b[0]
         draw.text(
-            ((w - lw) // 2, cur_y),
+            ((w - lw) // 2 - b[0], cur_y - b[1]),
             line,
             font=title_font,
             fill=tuple(style.get("title_fg", [255, 255, 255, 255])),
         )
-        cur_y += lh + 14
+        cur_y += lh + line_gap_title
 
-    # 3. Bottom metadata card (release date, platforms, price)
-    rel = game.release_date or "TBA"
+    # 3. Bottom metadata card (short date, platforms, hide unknown price)
+    short_date = _format_short_date(game.release_date)
     plats = game.platforms or "PC"
-    price = game.price or "Check Store"
-    info_lines = [
-        f"Release: {rel}   |   {price}",
-        f"Platforms: {plats}",
-    ]
+    info_lines: list[str] = []
+    if short_date and game.price:
+        info_lines.append(f"{short_date}   |   {game.price}")
+    elif short_date:
+        info_lines.append(f"Release: {short_date}")
+    elif game.price:
+        info_lines.append(f"Price: {game.price}")
+    info_lines.append(f"Platforms: {plats}")
     if game.publisher:
         info_lines.append(f"Publisher: {game.publisher}")
 
-    info_pad = 24
-    line_gap = 12
-    info_h = len(info_lines) * 48 + (len(info_lines) - 1) * line_gap + info_pad * 2
+    info_pad = 26
+    line_gap = 14
+    meta_boxes = [draw.textbbox((0, 0), ln, font=meta_font) for ln in info_lines]
+    meta_heights = [b[3] - b[1] for b in meta_boxes]
+    info_h = sum(meta_heights) + max(0, len(info_lines) - 1) * line_gap + info_pad * 2
     draw.rounded_rectangle(
         [margin_x, info_y, w - margin_x, info_y + info_h],
         radius=24,
@@ -148,16 +176,15 @@ def build_overlay_image(game: Game, template: dict, output_png: Path) -> Path:
     )
 
     iy = info_y + info_pad
-    for idx, line in enumerate(info_lines):
+    for idx, (line, b, mh) in enumerate(zip(info_lines, meta_boxes, meta_heights)):
         color = (
             tuple(style.get("accent_fg", [56, 189, 248, 255]))
             if idx == 0
             else tuple(style.get("meta_fg", [203, 213, 225, 255]))
         )
-        lb = draw.textbbox((0, 0), line, font=meta_font)
-        lw = lb[2] - lb[0]
-        draw.text(((w - lw) // 2, iy), line, font=meta_font, fill=color)
-        iy += 48 + line_gap
+        lw = b[2] - b[0]
+        draw.text(((w - lw) // 2 - b[0], iy - b[1]), line, font=meta_font, fill=color)
+        iy += mh + line_gap
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(output_png, format="PNG")
@@ -226,6 +253,7 @@ def render_short(
     template_name: str = "weekly_releases",
     voice_path: Optional[Path] = None,
     music_path: Optional[Path] = None,
+    captions_path: Optional[Path] = None,
     raw_path: Optional[Path] = None,
 ) -> Path:
     """
@@ -263,8 +291,15 @@ def render_short(
         audio_inputs.append((next_idx, float(cfg.music_volume)))
         next_idx += 1
 
+    sub_filter = ""
+    if captions_path and captions_path.exists():
+        # Escape Windows drive colon and backslashes for FFmpeg's subtitles filter
+        ass_escaped = captions_path.resolve().as_posix().replace(":", r"\:")
+        sub_filter = f",subtitles='{ass_escaped}'"
+
     v_filter = (
-        f"[0:v][1:v]overlay=0:0:shortest=1,"
+        f"[0:v][1:v]overlay=0:0:shortest=1"
+        f"{sub_filter},"
         f"fade=t=in:st=0:d={fade_in:.2f},"
         f"fade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}[vout]"
     )
@@ -272,7 +307,7 @@ def render_short(
     filter_parts = [v_filter]
     if len(audio_inputs) == 1:
         idx, vol = audio_inputs[0]
-        filter_parts.append(f"[{idx}:a]volume={vol:.2f}[aout]")
+        filter_parts.append(f"[{idx}:a]volume={vol:.2f},alimiter=limit=0.95[aout]")
     elif len(audio_inputs) > 1:
         labels = []
         for idx, vol in audio_inputs:
@@ -280,7 +315,7 @@ def render_short(
             filter_parts.append(f"[{idx}:a]volume={vol:.2f}[{lbl}]")
             labels.append(f"[{lbl}]")
         filter_parts.append(
-            f"{''.join(labels)}amix=inputs={len(audio_inputs)}:duration=first:dropout_transition=2[aout]"
+            f"{''.join(labels)}amix=inputs={len(audio_inputs)}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]"
         )
 
     cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", "[vout]"])

@@ -4,6 +4,7 @@ Generates and formats YouTube Shorts titles (<70 chars, game name first),
 voiceover hooks, descriptions with auto-credits & hashtags, and tags.
 """
 
+from datetime import date, datetime, timezone
 import re
 from typing import Any, Optional
 
@@ -58,18 +59,104 @@ def build_tags(game: Game) -> str:
     return ",".join(unique)
 
 
+def _clean_hashtag(raw: str) -> str:
+    """Strip spaces and symbols so only alphanumeric characters remain."""
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "", raw or "")
+    return f"#{cleaned}" if cleaned else ""
+
+
+def build_hashtags(
+    game_name: str,
+    genres: Optional[str] = None,
+    release_date: Optional[str] = None,
+    scheduled_at: Optional[datetime | str] = None,
+) -> str:
+    """
+    Build deduplicated hashtags:
+    #GameName, main #Genre (if known), #NewGames or #UpcomingGames, #Gaming, #Shorts.
+    """
+    tags: list[str] = []
+    game_tag = _clean_hashtag(game_name)
+    if game_tag:
+        tags.append(game_tag)
+
+    if genres:
+        main_genre = genres.split(",")[0].strip()
+        genre_tag = _clean_hashtag(main_genre)
+        if genre_tag:
+            tags.append(genre_tag)
+
+    # Determine #UpcomingGames vs #NewGames from the scheduled publish date
+    if isinstance(scheduled_at, str) and scheduled_at:
+        sched_date = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00")).date()
+    elif isinstance(scheduled_at, datetime):
+        sched_date = scheduled_at.date()
+    else:
+        sched_date = datetime.now(timezone.utc).date()
+
+    is_upcoming = False
+    if release_date:
+        try:
+            is_upcoming = date.fromisoformat(release_date[:10]) > sched_date
+        except ValueError:
+            is_upcoming = False
+
+    tags.append("#UpcomingGames" if is_upcoming else "#NewGames")
+    tags.append("#Gaming")
+    tags.append("#Shorts")
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for t in tags:
+        low = t.lower()
+        if low not in seen:
+            seen.add(low)
+            unique.append(t)
+    return " ".join(unique)
+
+
+def refresh_description_hashtags(
+    description: str,
+    *,
+    game_name: str,
+    genres: Optional[str] = None,
+    release_date: Optional[str] = None,
+    scheduled_at: Optional[datetime | str] = None,
+) -> str:
+    """Update the trailing hashtag line in `description` for the scheduled publish date."""
+    new_tags = build_hashtags(
+        game_name,
+        genres=genres,
+        release_date=release_date,
+        scheduled_at=scheduled_at,
+    )
+    lines = (description or "").rstrip().splitlines()
+    if lines and lines[-1].strip().startswith("#"):
+        lines[-1] = new_tags
+    else:
+        if lines:
+            lines.append("")
+        lines.append(new_tags)
+    return "\n".join(lines).strip()
+
+
 def assemble_description(
     ai_summary: str,
     game: Game,
     credit: Optional[dict[str, str]] = None,
+    scheduled_at: Optional[datetime | str] = None,
 ) -> str:
     """Combine AI summary with mandatory source credits and hashtags."""
     publisher = (credit or {}).get("publisher") or game.publisher or "Unknown Publisher"
     source_url = (credit or {}).get("source_url") or game.trailer_url or "N/A"
     license_note = (credit or {}).get("license_note") or "Official game trailer"
 
-    game_tag = re.sub(r"[^a-zA-Z0-9]+", "", game.name)
-    hashtags = f"#Shorts #Gaming #{game_tag}" if game_tag else "#Shorts #Gaming"
+    hashtags = build_hashtags(
+        game.name,
+        genres=game.genres,
+        release_date=game.release_date,
+        scheduled_at=scheduled_at,
+    )
 
     parts = [
         ai_summary.strip(),

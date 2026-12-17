@@ -50,28 +50,40 @@ def build_review_keyboard(video_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def _format_caption(video: Video) -> str:
+def _format_caption(video: Video, expected_slot: Optional[str] = None) -> str:
     game = html.escape(video.game_name)
     title = html.escape(video.title or video.game_name)
     pub = html.escape(video.publisher or "Unknown")
     tpl = html.escape(video.template)
+    slot_line = f"\n📅 <b>Expected slot</b>: {html.escape(expected_slot)}" if expected_slot else ""
     return (
         f"🎮 <b>Video #{video.id}</b>: {game}\n"
         f"📝 <b>Title</b>: {title}\n"
         f"🏢 <b>Publisher</b>: {pub}\n"
         f"🎬 <b>Template</b>: {tpl}"
+        f"{slot_line}"
     )[:1024]
 
 
-async def send_preview(video: Video, bot: Optional[Bot] = None) -> bool:
+async def send_preview(
+    video: Video,
+    bot: Optional[Bot] = None,
+    queue: Optional[VideoQueue] = None,
+) -> bool:
     """Send a video preview (or text fallback) with Approve/Reject/Edit buttons."""
     if not is_telegram_configured() and bot is None:
         log.warning("Telegram not configured — skipping preview for video #%d.", video.id)
         return False
 
+    from publish.youtube_upload import format_slot_local, next_free_slot_iso
+
+    q = queue or VideoQueue()
+    slot_iso = next_free_slot_iso(q.taken_publish_slots())
+    expected_slot = format_slot_local(slot_iso) if slot_iso else "No free slot in next 7 days"
+
     client = bot or Bot(token=cfg.telegram_bot_token)
     keyboard = build_review_keyboard(video.id)
-    caption = _format_caption(video)
+    caption = _format_caption(video, expected_slot=expected_slot)
     media_path = Path(video.file_path) if video.file_path else None
 
     if media_path and media_path.exists():

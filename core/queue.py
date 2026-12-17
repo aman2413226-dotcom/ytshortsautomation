@@ -3,7 +3,7 @@ core/queue.py
 Queue state, 30-video stock cap enforcement, and validated status transitions.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -68,6 +68,8 @@ class VideoQueue:
         publisher: Optional[str] = None,
         license_note: Optional[str] = None,
         expires_at: Optional[str] = None,
+        release_date: Optional[str] = None,
+        genres: Optional[str] = None,
     ) -> int:
         """Insert a new video row and return its ID."""
         status_enum = VideoStatus(status)
@@ -78,8 +80,8 @@ class VideoQueue:
                 INSERT INTO videos (
                     game_id, game_name, template, status, title, description,
                     tags, file_path, thumb_path, source_url, publisher,
-                    license_note, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    license_note, created_at, expires_at, release_date, genres
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     game_id,
@@ -96,6 +98,8 @@ class VideoQueue:
                     license_note,
                     created_at,
                     expires_at,
+                    release_date,
+                    genres,
                 ),
             )
             video_id = int(cur.lastrowid)
@@ -230,19 +234,49 @@ class VideoQueue:
         assert updated is not None
         return updated
 
-    def next_approved_video(self) -> Optional[Video]:
-        """Return the oldest approved video ready to be published."""
+    def taken_publish_slots(self) -> set[str]:
+        """Return all `publish_at` timestamps already claimed by scheduled/published videos."""
         with db_session(self.db_path) as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT * FROM videos
-                WHERE status = ?
-                ORDER BY created_at ASC, id ASC
-                LIMIT 1
+                SELECT DISTINCT publish_at FROM videos
+                WHERE publish_at IS NOT NULL
+                  AND status IN (?, ?)
                 """,
-                (VideoStatus.APPROVED.value,),
-            ).fetchone()
-            return Video.from_row(row) if row else None
+                (VideoStatus.SCHEDULED.value, VideoStatus.PUBLISHED.value),
+            ).fetchall()
+            return {row["publish_at"] for row in rows if row["publish_at"]}
+
+    def next_approved_video(self, today: Optional[date] = None) -> Optional[Video]:
+        """
+        Return the highest-priority approved video:
+        1. Unreleased games (release_date > today), nearest release first.
+        2. Games released in the last 7 days (today - 7d <= release_date <= today), newest first.
+        3. Everything else, oldest created_at first.
+        """
+        videos = self.list_videos(status=VideoStatus.APPROVED)
+        if not videos:
+            return None
+
+        ref = today or datetime.now(timezone.utc).date()
+        week_ago = ref - timedelta(days=7)
+
+        def _priority_key(v: Video):
+            rel: Optional[date] = None
+            if v.release_date:
+                try:
+                    rel = date.fromisoformat(v.release_date[:10])
+                except ValueError:
+                    rel = None
+
+            if rel is not None and rel > ref:
+                return (0, rel.toordinal(), v.created_at or "", v.id)
+            if rel is not None and week_ago <= rel <= ref:
+                return (1, -rel.toordinal(), v.created_at or "", v.id)
+            return (2, 0, v.created_at or "", v.id)
+
+        videos.sort(key=_priority_key)
+        return videos[0]
 
     def mark_featured(self, game_id: str) -> None:
         """Record that a game was featured now (used for novelty scoring)."""

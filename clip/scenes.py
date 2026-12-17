@@ -86,3 +86,61 @@ def pick_best_segments(
     fallback = [(round(start, 3), round(end, 3))]
     log.info("No long scenes detected in %s; using centered slice: %s", video_path.name, fallback)
     return fallback
+
+
+def pick_cuts_for_duration(
+    video_path: Path,
+    target_duration: float,
+    min_cuts: int = 5,
+    max_cuts: int = 7,
+) -> list[tuple[float, float]]:
+    """
+    Pick `min_cuts..max_cuts` short (2.5-4.5s) highlight cuts from `video_path`
+    whose total length matches `target_duration` (e.g. voiceover length + 1s).
+    """
+    total_dur = get_video_duration(video_path)
+    if total_dur <= 0:
+        raise RuntimeError(f"Video has zero duration: {video_path}")
+
+    target = max(4.0, float(target_duration))
+    if total_dur <= target:
+        return [(0.0, round(total_dur, 3))]
+
+    num_cuts = max(min_cuts, min(max_cuts, int(round(target / 3.5))))
+    cut_len = target / num_cuts
+    skip_intro = 2.0 if total_dur > 12.0 else 0.0
+    usable = max(1.0, total_dur - skip_intro - cut_len)
+
+    # Try PySceneDetect cuts first, then fill evenly across the trailer
+    video = open_video(str(video_path))
+    scene_manager = SceneManager()
+    scene_manager.add_detector(ContentDetector(threshold=27.0))
+    scene_manager.detect_scenes(video, show_progress=False)
+    raw_scenes = scene_manager.get_scene_list()
+
+    scene_starts: list[float] = []
+    for start_tc, end_tc in raw_scenes:
+        s = start_tc.get_seconds()
+        e = end_tc.get_seconds()
+        if s >= skip_intro and (e - s) >= min(2.0, cut_len):
+            scene_starts.append(min(s, total_dur - cut_len))
+
+    cuts: list[tuple[float, float]] = []
+    if len(scene_starts) >= num_cuts:
+        step = len(scene_starts) / num_cuts
+        for i in range(num_cuts):
+            s = scene_starts[int(i * step)]
+            cuts.append((round(s, 3), round(min(total_dur, s + cut_len), 3)))
+    else:
+        step = usable / max(1, num_cuts - 1) if num_cuts > 1 else 0.0
+        for i in range(num_cuts):
+            s = skip_intro + (i * step)
+            cuts.append((round(s, 3), round(min(total_dur, s + cut_len), 3)))
+
+    log.info(
+        "Picked %d cuts (target=%.1fs) from %s",
+        len(cuts),
+        target,
+        video_path.name,
+    )
+    return cuts

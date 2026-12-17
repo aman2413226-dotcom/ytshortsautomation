@@ -132,6 +132,14 @@ def fetch_steam_games(
             details = _fetch_app_details(appid, use_cache=use_cache)
             if not details:
                 continue
+            if not game.summary and details.get("short_description"):
+                game.summary = str(details["short_description"]).strip()
+            steam_genres = [
+                g.get("description") for g in (details.get("genres") or [])
+                if isinstance(g, dict) and g.get("description")
+            ]
+            if steam_genres and not game.genres:
+                game.genres = ", ".join(steam_genres)
             publishers = details.get("publishers") or []
             if publishers:
                 game.publisher = publishers[0]
@@ -140,12 +148,13 @@ def fetch_steam_games(
             if parsed_date:
                 game.release_date = parsed_date
             movies = details.get("movies") or []
-            for m in movies:
+            for m in reversed(movies):
                 mp4 = (m.get("mp4") or {}).get("max") or (m.get("mp4") or {}).get("480")
                 webm = (m.get("webm") or {}).get("max") or (m.get("webm") or {}).get("480")
                 hls = m.get("hls_h264")
                 if mp4 or webm or hls:
                     game.trailer_url = mp4 or webm or hls
+                    game.trailer_name = m.get("name")
                     break
             # Gentle pacing if we just hit Steam's live appdetails endpoint
             if not use_cache:

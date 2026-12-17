@@ -8,8 +8,18 @@ queue:
   expiry_days: 7               # time-sensitive videos expire after this many days
 
 publisher:
-  publish_time: "18:00"        # local time to upload each day (HH:MM)
-  timezone: "Asia/Kolkata"     # your local timezone (pytz string)
+  audience: "india"            # "india" or "us"
+  publish_time: "19:00"        # fallback / active slot time (HH:MM)
+  timezone: "Asia/Kolkata"     # fallback / active slot timezone
+  slots:
+    india:
+      timezone: "Asia/Kolkata"
+      days: [0, 1, 2, 3, 4, 5, 6]  # Mon-Sun (0=Mon .. 6=Sun)
+      time: "19:00"
+    us:
+      timezone: "America/New_York"
+      days: [4, 5, 6]              # Fri-Sun
+      time: "16:00"
 
 ranking:
   novelty_window_days: 14      # skip games featured within this many days
@@ -26,9 +36,10 @@ video:
 
 voice:
   engine: "edge-tts"           # "piper" or "edge-tts"
-  edge_tts_voice: "en-US-AndrewMultilingualNeural"  # energetic narrator; alt: en-US-BrianMultilingualNeural
-  voice_rate: "+10%"           # faster Shorts pacing (e.g. "+10%", "+15%")
-  voice_pitch: "+2Hz"          # slight energy lift
+  edge_tts_voice: "en-US-AndrewMultilingualNeural"  # Andrew, Brian, or Ava Multilingual
+  voice_rate: "+3%"            # natural conversational pace
+  voice_pitch: "+0Hz"          # natural pitch
+  sentence_pause_sec: 0.3      # pause between sentences
   piper_model: "en_US-lessac-medium"
   speed: 1.0
 
@@ -39,8 +50,8 @@ music:
   fade_out: 1.0
 
 captions:
-  enabled: false               # requires faster-whisper
-  model: "tiny"                # faster-whisper model size
+  enabled: true                # word-timed ASS captions via edge-tts WordBoundary
+  model: "tiny"                # optional faster-whisper model size
 
 groq:
   model: "openai/gpt-oss-20b"  # Available: openai/gpt-oss-20b, openai/gpt-oss-120b, qwen/qwen3.8-27b

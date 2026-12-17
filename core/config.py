@@ -77,8 +77,27 @@ class Config:
         self.expiry_days: int = self._y("queue", "expiry_days", 7)
 
         # ── Publisher ─────────────────────────────────────────────────────────
-        self.publish_time: str = self._y("publisher", "publish_time", "18:00")
-        self.timezone: str = self._y("publisher", "timezone", "Asia/Kolkata")
+        self.audience: str = self._y("publisher", "audience", "india")
+        default_slots = {
+            "india": {
+                "timezone": "Asia/Kolkata",
+                "days": [0, 1, 2, 3, 4, 5, 6],
+                "time": "19:00",
+            },
+            "us": {
+                "timezone": "America/New_York",
+                "days": [4, 5, 6],
+                "time": "16:00",
+            },
+        }
+        self.publisher_slots: dict = self._y("publisher", "slots", default_slots)
+        active_slot = self.publisher_slots.get(self.audience, {})
+        self.publish_time: str = active_slot.get(
+            "time", self._y("publisher", "publish_time", "19:00")
+        )
+        self.timezone: str = active_slot.get(
+            "timezone", self._y("publisher", "timezone", "Asia/Kolkata")
+        )
 
         # ── Ranking ───────────────────────────────────────────────────────────
         self.novelty_window_days: int = self._y("ranking", "novelty_window_days", 14)
@@ -102,8 +121,11 @@ class Config:
         self.edge_tts_voice: str = self._y(
             "voice", "edge_tts_voice", "en-US-AndrewMultilingualNeural"
         )
-        self.voice_rate: str = self._y("voice", "voice_rate", "+10%")
-        self.voice_pitch: str = self._y("voice", "voice_pitch", "+2Hz")
+        self.voice_rate: str = self._y("voice", "voice_rate", "+3%")
+        self.voice_pitch: str = self._y("voice", "voice_pitch", "+0Hz")
+        self.sentence_pause_sec: float = float(
+            self._y("voice", "sentence_pause_sec", 0.3)
+        )
         self.piper_model: str = self._y("voice", "piper_model", "en_US-lessac-medium")
         self.voice_speed: float = self._y("voice", "speed", 1.0)
 

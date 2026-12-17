@@ -4,14 +4,15 @@ Tests for Step 7: publishAt scheduling, private-first YouTube upload,
 thumbnail upload, empty-queue Telegram alert, and failure handling.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 import pytest
 
+from core.config import cfg
 from core.models import VideoStatus
 from core.queue import VideoQueue
 from publish import publisher as pub_mod
-from publish.youtube_upload import next_publish_at_iso, upload_short
+from publish.youtube_upload import next_free_slot_iso, next_publish_at_iso, upload_short
 
 
 def _mock_youtube_service(returned_id: str = "YT_ABC_123"):
@@ -108,3 +109,101 @@ def test_publish_failure_marks_failed_and_alerts(tmp_path, monkeypatch):
     assert failed.status == VideoStatus.FAILED
     assert "missing.mp4" in (failed.error or "")
     assert any("failed" in a.lower() for a in alerts)
+
+
+def test_audience_slots_india_us_and_dst():
+    # India: 19:00 Asia/Kolkata = 13:30 UTC daily
+    # Dec 17 2026 is a Thursday
+    thu_morning = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+    assert next_free_slot_iso(audience="india", now=thu_morning) == "2026-12-17T13:30:00Z"
+
+    # US: Fri-Sun 16:00 America/New_York (EST = UTC-5 -> 21:00 UTC in Dec)
+    # From Thursday morning, next US slot must be Friday Dec 18 21:00 UTC
+    assert next_free_slot_iso(audience="us", now=thu_morning) == "2026-12-18T21:00:00Z"
+
+    # Daylight saving: July 17 2026 is Friday in EDT (UTC-4 -> 20:00 UTC)
+    fri_summer = datetime(2026, 7, 17, 12, 0, tzinfo=timezone.utc)
+    assert next_free_slot_iso(audience="us", now=fri_summer) == "2026-07-17T20:00:00Z"
+
+
+def test_no_double_booking_and_full_week_keeps_approved(tmp_path, monkeypatch):
+    alerts: list[str] = []
+    monkeypatch.setattr(pub_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
+    monkeypatch.setattr(cfg, "audience", "india")
+
+    q = VideoQueue(db_path=tmp_path / "slots.sqlite", max_stock=30)
+    now = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+
+    # Taken slot for Dec 17 -> next free must be Dec 18
+    q.enqueue_video(
+        game_name="Already Scheduled",
+        template="weekly_releases",
+        status=VideoStatus.SCHEDULED,
+    )
+    from core.db import db_session
+    with db_session(q.db_path) as conn:
+        conn.execute("UPDATE videos SET publish_at = '2026-12-17T13:30:00Z' WHERE id = 1")
+
+    assert next_free_slot_iso(q.taken_publish_slots(), audience="india", now=now) == "2026-12-18T13:30:00Z"
+
+    # Fill all remaining slots for the next 7 days -> returns None and keeps approved
+    for d in range(1, 8):
+        slot = f"2026-12-{17 + d:02d}T13:30:00Z"
+        vid = q.enqueue_video(game_name=f"S{d}", template="weekly_releases", status=VideoStatus.SCHEDULED)
+        with db_session(q.db_path) as conn:
+            conn.execute("UPDATE videos SET publish_at = ? WHERE id = ?", (slot, vid))
+
+    mp4 = tmp_path / "short.mp4"
+    mp4.write_bytes(b"mp4")
+    waiting = q.enqueue_video(
+        game_name="Waiting Game",
+        template="weekly_releases",
+        status=VideoStatus.APPROVED,
+        file_path=str(mp4),
+    )
+    assert pub_mod.publish_next_approved(q, youtube_service=_mock_youtube_service(), now=now) is None
+    assert q.get_video(waiting).status == VideoStatus.APPROVED
+    assert any("no free publish slot" in a.lower() for a in alerts)
+
+
+def test_priority_order_unreleased_then_recent_then_oldest(tmp_path):
+    today = date(2026, 12, 17)
+    q = VideoQueue(db_path=tmp_path / "prio.sqlite", max_stock=30)
+
+    id_old_evergreen = q.enqueue_video(game_name="Old Evergreen", template="trending_top3", status=VideoStatus.APPROVED, release_date="2025-01-01")
+    id_recent_5d = q.enqueue_video(game_name="Recent 5d", template="weekly_releases", status=VideoStatus.APPROVED, release_date="2026-12-12")
+    id_recent_1d = q.enqueue_video(game_name="Recent 1d", template="weekly_releases", status=VideoStatus.APPROVED, release_date="2026-12-16")
+    id_unrel_far = q.enqueue_video(game_name="Unreleased Far", template="coming_soon", status=VideoStatus.APPROVED, release_date="2027-01-20")
+    id_unrel_near = q.enqueue_video(game_name="Unreleased Near", template="coming_soon", status=VideoStatus.APPROVED, release_date="2026-12-22")
+
+    assert q.next_approved_video(today=today).id == id_unrel_near
+    q.reject_video(id_unrel_near)
+    assert q.next_approved_video(today=today).id == id_unrel_far
+    q.reject_video(id_unrel_far)
+    assert q.next_approved_video(today=today).id == id_recent_1d
+    q.reject_video(id_recent_1d)
+    assert q.next_approved_video(today=today).id == id_recent_5d
+    q.reject_video(id_recent_5d)
+    assert q.next_approved_video(today=today).id == id_old_evergreen
+
+
+def test_do_not_schedule_after_expiry_date(tmp_path, monkeypatch):
+    alerts: list[str] = []
+    monkeypatch.setattr(pub_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
+    monkeypatch.setattr(cfg, "audience", "india")
+
+    q = VideoQueue(db_path=tmp_path / "exp.sqlite", max_stock=30)
+    now = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+    mp4 = tmp_path / "short.mp4"
+    mp4.write_bytes(b"mp4")
+
+    vid = q.enqueue_video(
+        game_name="Expiring Soon",
+        template="weekly_releases",
+        status=VideoStatus.APPROVED,
+        file_path=str(mp4),
+        expires_at="2026-12-17T10:00:00Z",  # before 13:30 UTC slot
+    )
+    assert pub_mod.publish_next_approved(q, youtube_service=_mock_youtube_service(), now=now) is None
+    assert q.get_video(vid).status == VideoStatus.APPROVED
+    assert any("after its expiry date" in a.lower() for a in alerts)

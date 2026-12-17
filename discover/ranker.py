@@ -84,12 +84,19 @@ def merge_and_dedupe(games: list[Game]) -> list[Game]:
             existing.release_date = g.release_date
         if not existing.trailer_url and g.trailer_url:
             existing.trailer_url = g.trailer_url
+            existing.trailer_name = g.trailer_name
         if not existing.publisher and g.publisher:
             existing.publisher = g.publisher
         if not existing.price and g.price:
             existing.price = g.price
         if not existing.platforms and g.platforms:
             existing.platforms = g.platforms
+        if not existing.summary and g.summary:
+            existing.summary = g.summary
+        if not existing.genres and g.genres:
+            existing.genres = g.genres
+        if not existing.themes and g.themes:
+            existing.themes = g.themes
 
     return list(by_name.values())
 
@@ -103,8 +110,9 @@ def save_games_to_db(games: list[Game], db_path: Optional[Path] = None) -> None:
                 """
                 INSERT INTO games (
                     game_id, name, source, release_date, popularity, score,
-                    trailer_url, publisher, price, platforms, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trailer_url, trailer_name, publisher, price, platforms,
+                    summary, genres, themes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(game_id) DO UPDATE SET
                     name         = excluded.name,
                     source       = excluded.source,
@@ -112,9 +120,13 @@ def save_games_to_db(games: list[Game], db_path: Optional[Path] = None) -> None:
                     popularity   = excluded.popularity,
                     score        = excluded.score,
                     trailer_url  = COALESCE(excluded.trailer_url, games.trailer_url),
+                    trailer_name = COALESCE(excluded.trailer_name, games.trailer_name),
                     publisher    = COALESCE(excluded.publisher, games.publisher),
                     price        = COALESCE(excluded.price, games.price),
                     platforms    = COALESCE(excluded.platforms, games.platforms),
+                    summary      = COALESCE(excluded.summary, games.summary),
+                    genres       = COALESCE(excluded.genres, games.genres),
+                    themes       = COALESCE(excluded.themes, games.themes),
                     updated_at   = excluded.updated_at
                 """,
                 (
@@ -125,9 +137,13 @@ def save_games_to_db(games: list[Game], db_path: Optional[Path] = None) -> None:
                     g.popularity,
                     g.score,
                     g.trailer_url,
+                    g.trailer_name,
                     g.publisher,
                     g.price,
                     g.platforms,
+                    g.summary,
+                    g.genres,
+                    g.themes,
                     now_iso,
                 ),
             )

@@ -16,6 +16,7 @@ data/raw/
 data/clips/
 data/output/
 data/logs/
+data/cache/
 
 # Assets (add your own files, don't commit binaries)
 assets/music/*.mp3

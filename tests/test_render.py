@@ -8,9 +8,89 @@ import subprocess
 import cv2
 from PIL import Image
 
+from clip.scenes import pick_cuts_for_duration
 from core.models import Game
-from edit.renderer import build_overlay_image, load_template, render_short
+from edit.captions import align_script_to_timings, build_ass_captions, split_sentences
+from edit.renderer import (
+    _format_short_date,
+    _resolve_badge_text,
+    build_overlay_image,
+    load_template,
+    render_short,
+)
 from edit.voice import build_voiceover_text
+
+
+def test_short_date_and_out_now_badge():
+    assert _format_short_date("2026-12-14") == "Dec 14"
+    assert _format_short_date("2026-01-05") == "Jan 5"
+
+    tpl = load_template("weekly_releases")
+    released = Game(game_id="igdb:1", name="Released Game", release_date="2020-01-01")
+    upcoming = Game(game_id="igdb:2", name="Future Game", release_date="2099-01-01")
+    assert _resolve_badge_text(released, tpl) == "OUT NOW"
+    assert _resolve_badge_text(upcoming, tpl) == "RELEASING THIS WEEK"
+
+
+def test_build_ass_captions(tmp_path):
+    events = [
+        {"offset_s": 0.0, "duration_s": 0.3, "text": "Stop"},
+        {"offset_s": 0.3, "duration_s": 0.4, "text": "scrolling"},
+        {"offset_s": 0.7, "duration_s": 0.3, "text": "right"},
+        {"offset_s": 1.0, "duration_s": 0.4, "text": "now!"},
+    ]
+    ass_path = tmp_path / "subs.ass"
+    res = build_ass_captions(events, ass_path, words_per_chunk=2)
+    assert res == ass_path and ass_path.exists()
+    content = ass_path.read_text(encoding="utf-8")
+    assert "Dialogue: 0," in content
+    assert "Stop scrolling" in content
+    assert "right now!" in content
+
+
+def test_captions_never_join_two_sentences(tmp_path):
+    script = "Path of Exile 2 hits hard. It's fast and brutal. Would you play it?"
+    assert len(split_sentences(script)) == 3
+
+    # Simulate Whisper timings with misspelled words -> script words must win
+    whisper_timings = [
+        {"offset_s": i * 0.25, "duration_s": 0.2, "text": f"asr{i}"}
+        for i in range(14)
+    ]
+    groups = align_script_to_timings(script, whisper_timings)
+    assert len(groups) == 3
+
+    ass_path = tmp_path / "isolated.ass"
+    build_ass_captions(groups, ass_path, words_per_chunk=3)
+    dialogues = [
+        ln for ln in ass_path.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("Dialogue:")
+    ]
+    # Sentence 1 has 6 words -> 2 chunks; Sentence 2 has 4 words -> 2 chunks; Sentence 3 has 4 words -> 2 chunks
+    assert len(dialogues) == 6
+    assert any("Path of Exile" in d for d in dialogues)
+    # Last word of sentence 1 ('hard.') must never be on the same line as first word of sentence 2 ("It's")
+    for d in dialogues:
+        assert not ("hard." in d and "It's" in d)
+        assert not ("brutal." in d and "Would" in d)
+
+
+def test_pick_cuts_for_duration(tmp_path):
+    raw = tmp_path / "trailer.mp4"
+    gen = subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "testsrc=duration=25:size=640x360:rate=30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            str(raw),
+        ],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert gen.returncode == 0, gen.stderr
+    cuts = pick_cuts_for_duration(raw, target_duration=18.0, min_cuts=5, max_cuts=7)
+    assert 5 <= len(cuts) <= 7
+    total = sum(e - s for s, e in cuts)
+    assert 15.0 <= total <= 21.0
 
 
 def test_load_template_and_voiceover_text():

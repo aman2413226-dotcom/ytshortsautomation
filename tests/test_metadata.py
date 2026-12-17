@@ -9,7 +9,13 @@ from PIL import Image
 
 from core.models import Game
 from edit.thumbnail import generate_thumbnail
-from script.metadata import assemble_description, format_title, generate_metadata
+from script.metadata import (
+    assemble_description,
+    build_hashtags,
+    format_title,
+    generate_metadata,
+    refresh_description_hashtags,
+)
 
 
 class _FakeLLMClient:
@@ -21,7 +27,7 @@ class _FakeLLMClient:
         ]
 
     def chat(self, prompt: str, system=None) -> str:
-        if "hook" in prompt.lower():
+        if "voiceover" in prompt.lower() or "hook" in prompt.lower():
             return "Hades II is finally here on PC, and the combat looks wild!"
         return "Dive back into the underworld in Hades II with brand new weapons and gods."
 
@@ -70,7 +76,7 @@ def test_generate_metadata_with_groq_mock_and_credits():
     assert "combat looks wild" in meta["hook"]
     assert "Publisher: Supergiant Games" in meta["description"]
     assert "Source: https://video.akamai.steamstatic.com/hades2.m3u8" in meta["description"]
-    assert "#Shorts #Gaming" in meta["description"]
+    assert "#Gaming #Shorts" in meta["description"]
     assert "Hades II" in meta["tags"]
 
 
@@ -80,7 +86,7 @@ def test_generate_metadata_fallback_on_error():
     assert meta["title"].startswith("Test Game")
     assert len(meta["title"]) <= 70
     assert "Test Game" in meta["hook"]
-    assert "#Shorts #Gaming" in meta["description"]
+    assert "#Gaming #Shorts" in meta["description"]
 
 
 def test_generate_thumbnail(tmp_path):
@@ -102,3 +108,36 @@ def test_generate_thumbnail(tmp_path):
     assert thumb.exists() and thumb.stat().st_size > 0
     with Image.open(thumb) as im:
         assert im.size == (1080, 1920)
+
+
+def test_hashtags_rules_and_refresh_before_upload():
+    # With genre, upcoming at scheduled date, strips spaces/symbols, no duplicates
+    tags_upcoming = build_hashtags(
+        "Path of Exile 2!",
+        genres="Action RPG, Hack and Slash",
+        release_date="2026-12-25",
+        scheduled_at="2026-12-20T13:30:00Z",
+    )
+    assert tags_upcoming == "#PathofExile2 #ActionRPG #UpcomingGames #Gaming #Shorts"
+
+    # Without genre -> omit genre completely, never guess
+    tags_no_genre = build_hashtags(
+        "Gaming",
+        genres=None,
+        release_date="2026-12-15",
+        scheduled_at="2026-12-20T13:30:00Z",
+    )
+    # Also verifies #Gaming isn't duplicated when game_name == "Gaming"
+    assert tags_no_genre == "#Gaming #NewGames #Shorts"
+
+    # Refresh description hashtags when scheduled date moves past release_date
+    desc = "Great game.\n\n#HadesII #Roguelike #UpcomingGames #Gaming #Shorts"
+    refreshed = refresh_description_hashtags(
+        desc,
+        game_name="Hades II",
+        genres="Roguelike",
+        release_date="2026-12-18",
+        scheduled_at="2026-12-19T13:30:00Z",
+    )
+    assert refreshed.endswith("#HadesII #Roguelike #NewGames #Gaming #Shorts")
+    assert "#UpcomingGames" not in refreshed

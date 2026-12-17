@@ -1,24 +1,32 @@
 """
 edit/voice.py
-Free voiceover synthesis using edge-tts (default) or Piper offline TTS,
-with FFmpeg broadcast mastering (EQ + compression + loudness normalization).
+Free voiceover synthesis using edge-tts (sentence-by-sentence with 0.3s pauses)
+or Piper offline TTS, with Whisper/WordBoundary captions and FFmpeg mastering.
 """
 
 import asyncio
 from pathlib import Path
 import subprocess
+import tempfile
+from typing import Optional
 
 import edge_tts
 
 from core.config import cfg
 from core.logger import get_logger
 from core.models import Game
+from edit.captions import (
+    align_script_to_timings,
+    build_ass_captions,
+    extract_whisper_word_timings,
+    split_sentences,
+)
 
 log = get_logger(__name__)
 
 
 def build_voiceover_text(game: Game, template_str: str | None = None) -> str:
-    """Format a short, punchy voiceover line from game metadata."""
+    """Format a short voiceover line from game metadata (fallback helper)."""
     tpl = template_str or "{name} is releasing {release_phrase} on {platforms}. {price_phrase}"
     release_phrase = f"on {game.release_date}" if game.release_date else "soon"
     platforms = game.platforms or "PC"
@@ -35,20 +43,109 @@ def build_voiceover_text(game: Game, template_str: str | None = None) -> str:
     ).strip()
 
 
-async def _run_edge_tts(
+def get_audio_duration(audio_path: Path) -> float:
+    """Return audio duration in seconds via ffprobe."""
+    res = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    try:
+        return max(0.0, float(res.stdout.strip()))
+    except ValueError:
+        return 0.0
+
+
+async def _run_edge_tts_sentence(
     text: str,
     output_path: Path,
     voice: str,
-    rate: str = "+10%",
-    pitch: str = "+2Hz",
+    rate: str = "+3%",
+    pitch: str = "+0Hz",
+) -> list[dict]:
+    for boundary_mode in ("WordBoundary", "SentenceBoundary"):
+        try:
+            kwargs = {"voice": voice, "boundary": boundary_mode}
+            if rate and rate not in ("+0%", "0%"):
+                kwargs["rate"] = rate
+            if pitch and pitch not in ("+0Hz", "0Hz"):
+                kwargs["pitch"] = pitch
+            communicate = edge_tts.Communicate(text=text, **kwargs)
+            word_events: list[dict] = []
+            with open(output_path, "wb") as f:
+                async for chunk in communicate.stream():
+                    ctype = chunk.get("type")
+                    if ctype == "audio":
+                        f.write(chunk["data"])
+                    elif ctype == "WordBoundary":
+                        word_events.append(
+                            {
+                                "offset_s": float(chunk["offset"]) / 10_000_000.0,
+                                "duration_s": float(chunk["duration"]) / 10_000_000.0,
+                                "text": chunk.get("text", ""),
+                            }
+                        )
+            if output_path.exists() and output_path.stat().st_size > 0:
+                return word_events
+        except Exception as exc:
+            log.warning("edge-tts (%s) failed: %s", boundary_mode, exc)
+            if boundary_mode == "SentenceBoundary":
+                raise
+    return []
+
+
+def _join_sentences_with_pauses(
+    part_files: list[Path],
+    output_path: Path,
+    pause_sec: float = 0.3,
 ) -> None:
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=voice,
-        rate=rate,
-        pitch=pitch,
-    )
-    await communicate.save(str(output_path))
+    """Join sentence MP3s with `pause_sec` silent gaps using FFmpeg."""
+    if len(part_files) == 1:
+        part_files[0].replace(output_path)
+        return
+
+    with tempfile.TemporaryDirectory(dir=output_path.parent) as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        silence_file = tmp_dir / "silence.mp3"
+        if pause_sec > 0:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+                    "-t", f"{pause_sec:.2f}",
+                    "-c:a", "libmp3lame", "-b:a", "96k",
+                    str(silence_file),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+
+        list_file = tmp_dir / "concat.txt"
+        lines: list[str] = []
+        for idx, pf in enumerate(part_files):
+            lines.append(f"file '{pf.resolve().as_posix()}'")
+            if pause_sec > 0 and idx < len(part_files) - 1:
+                lines.append(f"file '{silence_file.resolve().as_posix()}'")
+        list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", str(list_file), "-c:a", "libmp3lame", "-b:a", "128k",
+                str(output_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if res.returncode != 0 or not output_path.exists():
+            raise RuntimeError(f"FFmpeg audio concat failed: {res.stderr[-400:].strip()}")
 
 
 def _master_voiceover(audio_path: Path) -> None:
@@ -76,10 +173,13 @@ def synthesize_voiceover(
     text: str,
     output_path: Path,
     engine: str | None = None,
+    captions_path: Optional[Path] = None,
+    voice: Optional[str] = None,
 ) -> Path:
     """
-    Generate speech audio at `output_path` using the configured TTS engine.
-    Supports 'edge-tts' (default) and 'piper'.
+    Generate speech audio sentence-by-sentence with 0.3s pauses at `output_path`.
+    When `captions_path` is provided, writes word-timed `.ass` captions using
+    script words + Whisper timings (if installed) or per-sentence WordBoundary timings.
     """
     selected = (engine or cfg.voice_engine or "edge-tts").lower()
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,26 +196,77 @@ def synthesize_voiceover(
         if res.returncode != 0 or not output_path.exists():
             raise RuntimeError(f"Piper TTS failed: {res.stderr.strip()}")
         _master_voiceover(output_path)
+        if captions_path is not None and cfg.captions_enabled:
+            whisper_timings = extract_whisper_word_timings(output_path, model_size=cfg.captions_model)
+            groups = align_script_to_timings(text, whisper_timings)
+            build_ass_captions(groups, captions_path)
         return output_path
 
-    # Default: edge-tts with Shorts pacing & pitch
+    chosen_voice = voice or cfg.edge_tts_voice
+    sentences = split_sentences(text) or [text.strip()]
+    pause_sec = float(cfg.sentence_pause_sec)
+
     log.info(
-        "Synthesizing voiceover with edge-tts (%s, rate=%s, pitch=%s) -> %s",
-        cfg.edge_tts_voice,
+        "Synthesizing %d sentence(s) with edge-tts (%s, rate=%s, pitch=%s) -> %s",
+        len(sentences),
+        chosen_voice,
         cfg.voice_rate,
         cfg.voice_pitch,
         output_path.name,
     )
-    asyncio.run(
-        _run_edge_tts(
-            text,
-            output_path,
-            cfg.edge_tts_voice,
-            rate=cfg.voice_rate,
-            pitch=cfg.voice_pitch,
-        )
-    )
+
+    sentence_groups: list[list[dict]] = []
+    with tempfile.TemporaryDirectory(dir=output_path.parent) as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        part_files: list[Path] = []
+        elapsed_s = 0.0
+
+        for idx, sent in enumerate(sentences):
+            part_path = tmp_dir / f"sent_{idx}.mp3"
+            events = asyncio.run(
+                _run_edge_tts_sentence(
+                    sent,
+                    part_path,
+                    chosen_voice,
+                    rate=cfg.voice_rate,
+                    pitch=cfg.voice_pitch,
+                )
+            )
+            part_files.append(part_path)
+            part_dur = get_audio_duration(part_path)
+
+            # Align script words of this sentence to its WordBoundary timings
+            sent_words = [w for w in sent.split() if w]
+            shifted_events: list[dict] = []
+            for w_idx, w_str in enumerate(sent_words):
+                if w_idx < len(events):
+                    ev = events[w_idx]
+                    shifted_events.append(
+                        {
+                            "offset_s": elapsed_s + float(ev["offset_s"]),
+                            "duration_s": float(ev["duration_s"]),
+                            "text": w_str,
+                        }
+                    )
+            if shifted_events:
+                sentence_groups.append(shifted_events)
+            elapsed_s += part_dur + (pause_sec if idx < len(sentences) - 1 else 0.0)
+
+        _join_sentences_with_pauses(part_files, output_path, pause_sec=pause_sec)
+
     if not output_path.exists() or output_path.stat().st_size == 0:
         raise RuntimeError(f"edge-tts produced empty file: {output_path}")
+
     _master_voiceover(output_path)
+
+    if captions_path is not None and cfg.captions_enabled:
+        whisper_timings = extract_whisper_word_timings(output_path, model_size=cfg.captions_model)
+        if whisper_timings:
+            groups = align_script_to_timings(text, whisper_timings)
+            build_ass_captions(groups, captions_path)
+            log.info("Generated Whisper-timed captions -> %s", captions_path.name)
+        elif sentence_groups:
+            build_ass_captions(sentence_groups, captions_path)
+            log.info("Generated sentence-isolated captions -> %s", captions_path.name)
+
     return output_path
