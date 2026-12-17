@@ -175,6 +175,81 @@ def _master_voiceover(audio_path: Path) -> None:
         log.debug("Voiceover mastering skipped: %s", res.stderr[-200:].strip())
 
 
+def _synthesize_groq_orpheus(text: str, output_path: Path) -> bool:
+    """Fallback 1: Groq Orpheus neural TTS (requires 1-time terms acceptance in console.groq.com)."""
+    if not cfg.groq_api_key:
+        return False
+    try:
+        from groq import Groq
+
+        wav_tmp = output_path.with_suffix(".orpheus.wav")
+        client = Groq(api_key=cfg.groq_api_key)
+        resp = client.audio.speech.create(
+            model="canopylabs/orpheus-v1-english",
+            voice="troy",
+            input=text,
+            response_format="wav",
+        )
+        resp.write_to_file(str(wav_tmp))
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(wav_tmp), "-c:a", "libmp3lame", "-b:a", "128k", str(output_path)],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        wav_tmp.unlink(missing_ok=True)
+        return output_path.exists() and output_path.stat().st_size > 0
+    except Exception as exc:
+        log.warning("Groq Orpheus TTS fallback unavailable: %s", exc)
+        return False
+
+
+def _synthesize_windows_sapi(text: str, output_path: Path) -> bool:
+    """Fallback 2: Built-in Windows offline SAPI5 speech synthesizer (never rate-limits)."""
+    wav_tmp = output_path.with_suffix(".sapi.wav")
+    ps_script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$s.Rate = 1; "
+        f"$s.SetOutputToWaveFile('{str(wav_tmp).replace(chr(39), chr(39)*2)}'); "
+        f"$s.Speak([Console]::In.ReadToEnd()); "
+        "$s.Dispose()"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            input=text, text=True, capture_output=True, timeout=60,
+        )
+        if res.returncode != 0 or not wav_tmp.exists():
+            return False
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(wav_tmp), "-c:a", "libmp3lame", "-b:a", "128k", str(output_path)],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        wav_tmp.unlink(missing_ok=True)
+        return output_path.exists() and output_path.stat().st_size > 0
+    except Exception as exc:
+        log.warning("Windows SAPI5 TTS fallback failed: %s", exc)
+        return False
+
+
+def _evenly_timed_sentence_groups(sentences: list[str], total_dur: float) -> list[list[dict]]:
+    """Build sentence-isolated word timings proportionally when WordBoundary is absent."""
+    all_words = sum(len(s.split()) for s in sentences)
+    if all_words == 0 or total_dur <= 0:
+        return []
+    sec_per_word = total_dur / all_words
+    groups: list[list[dict]] = []
+    t = 0.0
+    for sent in sentences:
+        words = [w for w in sent.split() if w]
+        ev = []
+        for w in words:
+            ev.append({"offset_s": t, "duration_s": max(0.15, sec_per_word), "text": w})
+            t += sec_per_word
+        if ev:
+            groups.append(ev)
+    return groups
+
+
 def synthesize_voiceover(
     text: str,
     output_path: Path,
@@ -222,48 +297,57 @@ def synthesize_voiceover(
     )
 
     sentence_groups: list[list[dict]] = []
-    with tempfile.TemporaryDirectory(dir=output_path.parent) as tmp_dir_str:
-        tmp_dir = Path(tmp_dir_str)
-        part_files: list[Path] = []
-        elapsed_s = 0.0
+    edge_ok = False
+    try:
+        with tempfile.TemporaryDirectory(dir=output_path.parent) as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            part_files: list[Path] = []
+            elapsed_s = 0.0
 
-        for idx, sent in enumerate(sentences):
-            if idx > 0:
-                time.sleep(1.0)
-            part_path = tmp_dir / f"sent_{idx}.mp3"
-            events = asyncio.run(
-                _run_edge_tts_sentence(
-                    sent,
-                    part_path,
-                    chosen_voice,
-                    rate=cfg.voice_rate,
-                    pitch=cfg.voice_pitch,
-                )
-            )
-            part_files.append(part_path)
-            part_dur = get_audio_duration(part_path)
-
-            # Align script words of this sentence to its WordBoundary timings
-            sent_words = [w for w in sent.split() if w]
-            shifted_events: list[dict] = []
-            for w_idx, w_str in enumerate(sent_words):
-                if w_idx < len(events):
-                    ev = events[w_idx]
-                    shifted_events.append(
-                        {
-                            "offset_s": elapsed_s + float(ev["offset_s"]),
-                            "duration_s": float(ev["duration_s"]),
-                            "text": w_str,
-                        }
+            for idx, sent in enumerate(sentences):
+                if idx > 0:
+                    time.sleep(1.0)
+                part_path = tmp_dir / f"sent_{idx}.mp3"
+                events = asyncio.run(
+                    _run_edge_tts_sentence(
+                        sent,
+                        part_path,
+                        chosen_voice,
+                        rate=cfg.voice_rate,
+                        pitch=cfg.voice_pitch,
                     )
-            if shifted_events:
-                sentence_groups.append(shifted_events)
-            elapsed_s += part_dur + (pause_sec if idx < len(sentences) - 1 else 0.0)
+                )
+                part_files.append(part_path)
+                part_dur = get_audio_duration(part_path)
 
-        _join_sentences_with_pauses(part_files, output_path, pause_sec=pause_sec)
+                sent_words = [w for w in sent.split() if w]
+                shifted_events: list[dict] = []
+                for w_idx, w_str in enumerate(sent_words):
+                    if w_idx < len(events):
+                        ev = events[w_idx]
+                        shifted_events.append(
+                            {
+                                "offset_s": elapsed_s + float(ev["offset_s"]),
+                                "duration_s": float(ev["duration_s"]),
+                                "text": w_str,
+                            }
+                        )
+                if shifted_events:
+                    sentence_groups.append(shifted_events)
+                elapsed_s += part_dur + (pause_sec if idx < len(sentences) - 1 else 0.0)
 
-    if not output_path.exists() or output_path.stat().st_size == 0:
-        raise RuntimeError(f"edge-tts produced empty file: {output_path}")
+            _join_sentences_with_pauses(part_files, output_path, pause_sec=pause_sec)
+            edge_ok = output_path.exists() and output_path.stat().st_size > 0
+    except Exception as exc:
+        log.warning("edge-tts failed (%s) — trying fallback TTS.", exc)
+
+    if not edge_ok:
+        if _synthesize_groq_orpheus(text, output_path):
+            log.info("Synthesized voiceover via Groq Orpheus fallback -> %s", output_path.name)
+        elif _synthesize_windows_sapi(text, output_path):
+            log.info("Synthesized voiceover via Windows SAPI5 offline fallback -> %s", output_path.name)
+        else:
+            raise RuntimeError("All TTS engines failed (edge-tts, Groq Orpheus, Windows SAPI5).")
 
     _master_voiceover(output_path)
 
@@ -276,5 +360,10 @@ def synthesize_voiceover(
         elif sentence_groups:
             build_ass_captions(sentence_groups, captions_path)
             log.info("Generated sentence-isolated captions -> %s", captions_path.name)
+        else:
+            groups = _evenly_timed_sentence_groups(sentences, get_audio_duration(output_path))
+            if groups:
+                build_ass_captions(groups, captions_path)
+                log.info("Generated fallback sentence captions -> %s", captions_path.name)
 
     return output_path
