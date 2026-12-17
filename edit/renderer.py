@@ -191,6 +191,33 @@ def _has_audio_stream(video_path: Path) -> bool:
     return bool(res.stdout.strip())
 
 
+def concat_clips(clip_paths: list[Path], output_path: Path) -> Path:
+    """Concatenate multiple 9:16 clips into one MP4 using FFmpeg concat demuxer."""
+    if not clip_paths:
+        raise ValueError("clip_paths cannot be empty")
+    if len(clip_paths) == 1:
+        return clip_paths[0]
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    list_file = output_path.with_suffix(".concat.txt")
+    lines = [f"file '{p.resolve().as_posix()}'" for p in clip_paths]
+    list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    res = subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+            "-i", str(list_file), "-c", "copy", str(output_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    list_file.unlink(missing_ok=True)
+    if res.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+        raise RuntimeError(f"FFmpeg concat failed: {res.stderr[-400:].strip()}")
+    return output_path
+
+
 def render_short(
     clip_path: Path,
     game: Game,

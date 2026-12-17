@@ -1,1 +1,27 @@
-﻿
+name: trending_top3
+badge_text: "TRENDING SPOTLIGHT"
+clip_count: 3
+target_duration: 20
+fade_in: 0.4
+fade_out: 0.5
+
+layout:
+  width: 1080
+  height: 1920
+  badge_y: 140
+  title_y: 230
+  info_y: 1540
+  safe_margin_x: 72
+
+style:
+  badge_bg: [217, 119, 6, 235]
+  badge_fg: [255, 255, 255, 255]
+  card_bg: [15, 23, 42, 210]
+  title_fg: [255, 255, 255, 255]
+  meta_fg: [203, 213, 225, 255]
+  accent_fg: [251, 191, 36, 255]
+  badge_font_size: 40
+  title_font_size: 68
+  meta_font_size: 42
+
+voiceover_template: "Here is why {name} is blowing up right now on {platforms}. {price_phrase}"

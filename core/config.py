@@ -54,7 +54,7 @@ class Config:
         # ── Groq (cloud LLM) ──────────────────────────────────────────────────
         self.groq_api_key: str = os.environ.get("GROQ_API_KEY", "")
         self.groq_model: str = os.environ.get(
-            "GROQ_MODEL", self._y("groq", "model", "llama3-8b-8192")
+            "GROQ_MODEL", self._y("groq", "model", "openai/gpt-oss-20b")
         )
 
         # ── Paths ────────────────────────────────────────────────────────────

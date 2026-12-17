@@ -32,10 +32,9 @@ class LLMClient:
 
     # Available free Groq models (pick one in config.yaml or .env)
     AVAILABLE_MODELS = [
-        "llama3-8b-8192",       # fastest, 8K context  ← default
-        "llama3-70b-8192",      # smarter, same context
-        "mixtral-8x7b-32768",   # 32K context, good for long prompts
-        "gemma2-9b-it",         # Google Gemma, instruction-tuned
+        "openai/gpt-oss-20b",     # fast, great for titles/hooks  ← default
+        "openai/gpt-oss-120b",    # larger reasoning model
+        "qwen/qwen3.8-27b",       # Qwen 3.8 27B
     ]
 
     def __init__(self):

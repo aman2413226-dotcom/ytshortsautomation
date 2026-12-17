@@ -142,6 +142,118 @@ def print_status(queue: VideoQueue) -> None:
 
 
 def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> None:
+    from core.hardening import cleanup_disk, default_expiry_iso, expire_stale_videos, retry_call
+    from publish.publisher import publish_next_approved
+    from publish.youtube_auth import is_youtube_configured
+    from review.telegram_bot import send_alert_sync, send_preview_sync
+
+    def hardened_producer() -> None:
+        expire_stale_videos(queue)
+        cleanup_disk()
+        if not queue.can_produce():
+            log.info("Producer: stock full (%d/%d), skipping.", queue.stock_count(), queue.max_stock)
+            return
+
+        from clip.crop import crop_to_vertical
+        from clip.scenes import pick_best_segments
+        from discover.ranker import discover_and_rank
+        from edit.renderer import concat_clips, load_template, render_short
+        from edit.thumbnail import generate_thumbnail
+        from edit.voice import synthesize_voiceover
+        from fetch.downloader import download_trailer
+        from script.metadata import generate_metadata
+
+        games = [g for g in discover_and_rank(queue, skip_recent=True) if g.trailer_url]
+        if not games:
+            log.warning("Producer: no eligible games with trailers found.")
+            return
+
+        game = games[0]
+        idx = len(queue.list_videos())
+        template = cfg.template_rotation[idx % len(cfg.template_rotation)]
+        # Use weekly_releases until Step 9 adds the remaining templates
+        if not (cfg.db_path.parent.parent / "edit" / "templates" / f"{template}.yaml").exists():
+            template = cfg.default_template
+
+        vid = queue.enqueue_video(
+            game_id=game.game_id,
+            game_name=game.name,
+            template=template,
+            status=VideoStatus.DISCOVERED,
+            expires_at=default_expiry_iso(template),
+        )
+        try:
+            raw_path, credit = retry_call(
+                lambda: download_trailer(game), attempts=3, label=f"download({game.name})"
+            )
+            queue.transition_status(vid, VideoStatus.FETCHED)
+
+            meta = generate_metadata(game, template_name=template, credit=credit)
+            clip_count = int(load_template(template).get("clip_count", 1))
+            segments = pick_best_segments(raw_path, top_k=clip_count)
+            part_clips = []
+            for idx_seg, (start_s, end_s) in enumerate(segments):
+                part_path = cfg.data_dir / "clips" / f"{raw_path.stem}_part{idx_seg}_9x16.mp4"
+                crop_to_vertical(raw_path, part_path, start_s, end_s - start_s)
+                part_clips.append(part_path)
+            clip_path = concat_clips(part_clips, cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4")
+            queue.transition_status(vid, VideoStatus.CLIPPED)
+
+            voice_path = cfg.data_dir / "clips" / f"{raw_path.stem}_voice.mp3"
+            retry_call(
+                lambda: synthesize_voiceover(meta["hook"], voice_path),
+                attempts=2,
+                label=f"voice({game.name})",
+            )
+
+            output_path = cfg.data_dir / "output" / f"{raw_path.stem}_{template}.mp4"
+            retry_call(
+                lambda: render_short(
+                    clip_path, game, output_path,
+                    template_name=template, voice_path=voice_path, raw_path=raw_path,
+                ),
+                attempts=2,
+                label=f"render({game.name})",
+            )
+            thumb_path = output_path.with_suffix(".jpg")
+            generate_thumbnail(output_path, game, thumb_path)
+
+            from core.db import db_session
+            with db_session(queue.db_path) as conn:
+                conn.execute(
+                    """
+                    UPDATE videos
+                    SET title=?, description=?, tags=?, file_path=?, thumb_path=?,
+                        source_url=?, publisher=?, license_note=?
+                    WHERE id=?
+                    """,
+                    (
+                        meta["title"], meta["description"], meta["tags"],
+                        str(output_path), str(thumb_path),
+                        credit["source_url"], credit["publisher"], credit["license_note"],
+                        vid,
+                    ),
+                )
+            queue.transition_status(vid, VideoStatus.EDITED)
+            v = queue.transition_status(vid, VideoStatus.AWAITING_REVIEW)
+            queue.mark_featured(game.game_id)
+            send_preview_sync(v)
+        except Exception as exc:
+            log.error("Producer failed for %s (#%d): %s", game.name, vid, exc)
+            queue.transition_status(vid, VideoStatus.FAILED, error=str(exc))
+            send_alert_sync(f"❌ Producer failed for {game.name} (#{vid}): {exc}")
+
+    def hardened_publisher() -> None:
+        dry = not is_youtube_configured()
+        try:
+            retry_call(
+                lambda: publish_next_approved(queue, dry_run=dry),
+                attempts=2,
+                label="publisher",
+            )
+        except Exception as exc:
+            log.error("Publisher job error: %s", exc)
+
     tz = ZoneInfo(cfg.timezone)
     hour_str, minute_str = cfg.publish_time.split(":")
 
@@ -159,16 +271,14 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
         )
 
     scheduler.add_job(
-        run_producer_once,
+        hardened_producer,
         trigger=producer_trigger,
-        args=[queue],
         id="producer",
         next_run_time=datetime.now(tz),
     )
     scheduler.add_job(
-        run_publisher_once,
+        hardened_publisher,
         trigger=CronTrigger(hour=int(hour_str), minute=int(minute_str), timezone=tz),
-        args=[queue],
         id="publisher",
     )
 
@@ -198,7 +308,10 @@ def build_parser() -> argparse.ArgumentParser:
     prod_p = sub.add_parser("produce", help="Run producer once (or --fill to cap)")
     prod_p.add_argument("--fill", action="store_true", help="Fill queue up to max_stock")
 
-    sub.add_parser("publish", help="Publish the oldest approved video once")
+    pub_p = sub.add_parser("publish", help="Publish the oldest approved video to YouTube")
+    pub_p.add_argument("--dry-run", action="store_true", help="Simulate YouTube upload without calling API")
+
+    sub.add_parser("yt-auth", help="Run one-time YouTube OAuth browser login")
 
     app_p = sub.add_parser("approve", help="Approve a video by ID")
     app_p.add_argument("video_id", type=int)
@@ -219,6 +332,15 @@ def build_parser() -> argparse.ArgumentParser:
     rend_p.add_argument("--game-id", type=str, default=None, help="Specific game_id (e.g. steam:12345)")
     rend_p.add_argument("--template", type=str, default="weekly_releases", help="Template name")
     rend_p.add_argument("--no-voice", action="store_true", help="Skip TTS voiceover synthesis")
+
+    send_p = sub.add_parser("send-review", help="Send a rendered video to Telegram for approval")
+    send_p.add_argument("video_id", type=int)
+
+    sub.add_parser("review-bot", help="Start Telegram listener for Approve/Reject/Edit buttons")
+
+    dash_p = sub.add_parser("dashboard", help="Launch FastAPI queue dashboard in the browser")
+    dash_p.add_argument("--host", type=str, default="127.0.0.1")
+    dash_p.add_argument("--port", type=int, default=8000)
     return parser
 
 
@@ -240,7 +362,18 @@ def main(argv: list[str] | None = None) -> int:
         else:
             run_producer_once(queue)
     elif cmd == "publish":
-        run_publisher_once(queue)
+        from publish.publisher import publish_next_approved
+        from publish.youtube_auth import is_youtube_configured
+
+        use_dry = args.dry_run or not is_youtube_configured()
+        if not args.dry_run and use_dry:
+            log.warning("YouTube client_secret.json/token.json not found — running publish in dry-run mode.")
+        publish_next_approved(queue, dry_run=use_dry)
+    elif cmd == "yt-auth":
+        from publish.youtube_auth import get_youtube_service
+
+        get_youtube_service()
+        print("YouTube OAuth complete — token saved.")
     elif cmd == "approve":
         try:
             v = queue.approve_video(args.video_id)
@@ -313,10 +446,14 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         raw_path, credit = download_trailer(game)
-        segments = pick_best_segments(raw_path, top_k=1)
-        start_s, end_s = segments[0]
-        clip_path = cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4"
-        crop_to_vertical(raw_path, clip_path, start_s, end_s - start_s)
+        clip_count = int(load_template(args.template).get("clip_count", 1))
+        segments = pick_best_segments(raw_path, top_k=clip_count)
+        part_clips = []
+        for idx_seg, (start_s, end_s) in enumerate(segments):
+            part_path = cfg.data_dir / "clips" / f"{raw_path.stem}_part{idx_seg}_9x16.mp4"
+            crop_to_vertical(raw_path, part_path, start_s, end_s - start_s)
+            part_clips.append(part_path)
+        clip_path = concat_clips(part_clips, cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4")
 
         vid = queue.enqueue_video(
             game_id=game.game_id,
@@ -337,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
         from core.db import db_session
         from core.models import Game
         from discover.ranker import discover_and_rank
-        from edit.renderer import render_short
+        from edit.renderer import concat_clips, load_template, render_short
         from edit.thumbnail import generate_thumbnail
         from edit.voice import synthesize_voiceover
         from fetch.downloader import download_trailer
@@ -377,10 +514,14 @@ def main(argv: list[str] | None = None) -> int:
         raw_path, credit = download_trailer(game)
         meta = generate_metadata(game, template_name=args.template, credit=credit)
 
-        segments = pick_best_segments(raw_path, top_k=1)
-        start_s, end_s = segments[0]
-        clip_path = cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4"
-        crop_to_vertical(raw_path, clip_path, start_s, end_s - start_s)
+        clip_count = int(load_template(args.template).get("clip_count", 1))
+        segments = pick_best_segments(raw_path, top_k=clip_count)
+        part_clips = []
+        for idx_seg, (start_s, end_s) in enumerate(segments):
+            part_path = cfg.data_dir / "clips" / f"{raw_path.stem}_part{idx_seg}_9x16.mp4"
+            crop_to_vertical(raw_path, part_path, start_s, end_s - start_s)
+            part_clips.append(part_path)
+        clip_path = concat_clips(part_clips, cfg.data_dir / "clips" / f"{raw_path.stem}_9x16.mp4")
 
         voice_path = None
         if not args.no_voice:
@@ -418,6 +559,26 @@ def main(argv: list[str] | None = None) -> int:
             queue.transition_status(vid, st)
         print(f"Rendered Short #{vid} ({meta['title']}) -> {output_path}")
         print(f"Thumbnail -> {thumb_path}")
+    elif cmd == "send-review":
+        from review.telegram_bot import send_preview_sync
+
+        v = queue.get_video(args.video_id)
+        if v is None:
+            print(f"Error: Video #{args.video_id} not found.", file=sys.stderr)
+            return 1
+        if v.status == VideoStatus.EDITED:
+            v = queue.transition_status(v.id, VideoStatus.AWAITING_REVIEW)
+        sent = send_preview_sync(v)
+        print("Sent to Telegram." if sent else "Telegram not configured — skipped sending.")
+    elif cmd == "review-bot":
+        from review.telegram_bot import run_review_bot
+
+        run_review_bot(queue)
+    elif cmd == "dashboard":
+        import uvicorn
+        from dashboard.app import create_app
+
+        uvicorn.run(create_app(queue.db_path), host=args.host, port=args.port)
 
     return 0
 

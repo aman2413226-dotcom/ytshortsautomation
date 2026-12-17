@@ -1,1 +1,137 @@
-﻿
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shorts Bot — Queue Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .stock-box { background: var(--card); border: 1px solid var(--border); padding: 10px 16px; border-radius: 10px; font-weight: 600; }
+    .counts { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
+    .pill { background: var(--card); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; color: var(--muted); }
+    .pill strong { color: var(--text); }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .badge { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 0.78rem; font-weight: 600; background: #1e293b; }
+    .badge.approved, .badge.published { color: var(--green); }
+    .badge.rejected, .badge.failed, .badge.expired { color: var(--red); }
+    .badge.awaiting_review { color: var(--amber); }
+    input.title-input { width: 100%; min-width: 220px; background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+    button { border: none; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-weight: 600; font-size: 0.8rem; }
+    .btn-save { background: var(--accent); color: #0b1120; }
+    .btn-approve { background: var(--green); color: #052e16; }
+    .btn-reject { background: var(--red); color: #fff; }
+    .actions { display: flex; gap: 6px; }
+    .err { color: var(--red); font-size: 0.8rem; max-width: 220px; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Shorts Bot — Queue Dashboard</h1>
+      <div class="stock-box" id="stock">Stock: -- / --</div>
+    </header>
+
+    <div class="counts" id="counts"></div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Game</th>
+          <th>Template</th>
+          <th>Status</th>
+          <th>Title</th>
+          <th>Schedule / YT</th>
+          <th>Error</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <script>
+    async function loadQueue() {
+      const res = await fetch('/api/queue');
+      const data = await res.json();
+      document.getElementById('stock').textContent = `Stock: ${data.stock} / ${data.max_stock}`;
+
+      const countsEl = document.getElementById('counts');
+      countsEl.innerHTML = Object.entries(data.counts)
+        .map(([k, v]) => `<div class="pill">${k}: <strong>${v}</strong></div>`)
+        .join('');
+
+      const rowsEl = document.getElementById('rows');
+      rowsEl.innerHTML = data.videos.map(v => `
+        <tr>
+          <td>#${v.id}</td>
+          <td>${escapeHtml(v.game_name || '')}</td>
+          <td>${escapeHtml(v.template || '')}</td>
+          <td><span class="badge ${v.status}">${v.status}</span></td>
+          <td>
+            <div style="display:flex; gap:6px;">
+              <input class="title-input" id="title-${v.id}" value="${escapeAttr(v.title || v.game_name || '')}" maxlength="70" />
+              <button class="btn-save" onclick="saveTitle(${v.id})">Save</button>
+            </div>
+          </td>
+          <td style="font-size:0.8rem; color:#9ca3af;">
+            ${v.youtube_id ? `YT: ${escapeHtml(v.youtube_id)}<br/>` : ''}
+            ${v.publish_at ? `Pub: ${escapeHtml(v.publish_at.slice(0,16))}` : (v.expires_at ? `Exp: ${escapeHtml(v.expires_at.slice(0,10))}` : '')}
+          </td>
+          <td class="err">${escapeHtml(v.error || '')}</td>
+          <td>
+            <div class="actions">
+              ${v.status === 'awaiting_review' ? `
+                <button class="btn-approve" onclick="act(${v.id}, 'approve')">Approve</button>
+                <button class="btn-reject" onclick="act(${v.id}, 'reject')">Reject</button>
+              ` : ''}
+            </div>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    async function saveTitle(id) {
+      const title = document.getElementById(`title-${id}`).value;
+      await fetch(`/api/videos/${id}/title`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title })
+      });
+      await loadQueue();
+    }
+
+    async function act(id, action) {
+      await fetch(`/api/videos/${id}/${action}`, { method: 'POST' });
+      await loadQueue();
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function escapeAttr(s) {
+      return escapeHtml(s);
+    }
+
+    loadQueue();
+    setInterval(loadQueue, 15000);
+  </script>
+</body>
+</html>

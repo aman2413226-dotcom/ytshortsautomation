@@ -212,6 +212,24 @@ class VideoQueue:
     def reject_video(self, video_id: int) -> Video:
         return self.transition_status(video_id, VideoStatus.REJECTED)
 
+    def update_title(self, video_id: int, new_title: str) -> Video:
+        """Update a video's title in SQLite without changing its status."""
+        cleaned = new_title.strip()[:70]
+        if not cleaned:
+            raise ValueError("Title cannot be empty")
+        video = self.get_video(video_id)
+        if video is None:
+            raise KeyError(f"Video #{video_id} not found")
+        with db_session(self.db_path) as conn:
+            conn.execute(
+                "UPDATE videos SET title = ? WHERE id = ?",
+                (cleaned, video_id),
+            )
+        log.info("Updated title for video #%d -> %s", video_id, cleaned)
+        updated = self.get_video(video_id)
+        assert updated is not None
+        return updated
+
     def next_approved_video(self) -> Optional[Video]:
         """Return the oldest approved video ready to be published."""
         with db_session(self.db_path) as conn:
