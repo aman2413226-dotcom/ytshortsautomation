@@ -297,3 +297,56 @@ def test_uploading_status_before_upload_and_stuck_after_restart(tmp_path, monkey
 
     # Calling publish_next_approved must not re-upload the stuck video
     assert pub_mod.publish_next_approved(q, youtube_service=MagicMock()) is None
+
+
+def test_publisher_lock_protects_active_upload_and_releases_on_crash(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import time
+
+    alerts: list[str] = []
+    monkeypatch.setattr(pub_mod, "send_alert_sync", lambda msg: alerts.append(msg) or True)
+    monkeypatch.setattr(cfg, "audience", "india")
+
+    db_file = tmp_path / "lock.sqlite"
+    lock_file = tmp_path / "publisher.lock"
+    ready_file = tmp_path / "ready.flag"
+    q = VideoQueue(db_path=db_file, max_stock=30)
+    vid = q.enqueue_video(
+        game_name="Active Upload",
+        template="weekly_releases",
+        status=VideoStatus.UPLOADING,
+    )
+
+    # Spawn a separate process that holds the OS lock
+    holder_code = (
+        "import time\n"
+        "from pathlib import Path\n"
+        "from publish.publisher import acquire_publisher_lock\n"
+        f"p = Path({repr(str(lock_file))})\n"
+        f"r = Path({repr(str(ready_file))})\n"
+        "with acquire_publisher_lock(p) as ok:\n"
+        "    assert ok\n"
+        "    r.write_text('locked')\n"
+        "    time.sleep(30)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", holder_code])
+    try:
+        for _ in range(50):
+            if ready_file.exists():
+                break
+            time.sleep(0.1)
+        assert ready_file.exists()
+
+        # While another process holds the lock, active upload must NOT be marked stuck/failed
+        assert pub_mod.publish_next_approved(q, youtube_service=MagicMock()) is None
+        assert q.get_video(vid).status == VideoStatus.UPLOADING
+    finally:
+        # Simulate crash by killing the lock-holding process
+        proc.kill()
+        proc.wait(timeout=5)
+
+    # After crash, OS released the lock -> next publisher call detects stuck upload & marks FAILED
+    assert pub_mod.publish_next_approved(q, youtube_service=MagicMock()) is None
+    assert q.get_video(vid).status == VideoStatus.FAILED
+    assert any("still 'uploading'" in a.lower() for a in alerts)

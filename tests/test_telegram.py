@@ -95,3 +95,16 @@ async def test_edit_title_callback_and_reply(tmp_path, monkeypatch):
     await handle_title_reply(upd_reply, ctx, q)
     assert q.get_video(vid).title == "Hades II: Huge New Update!"
     assert "editing_video_id" not in ctx.user_data
+
+
+def test_send_alert_sync_never_raises_on_failure(monkeypatch):
+    from review import telegram_bot as tg_mod
+
+    monkeypatch.setattr(cfg, "telegram_bot_token", "123456:FAKE_TOKEN_FOR_TEST")
+    monkeypatch.setattr(cfg, "telegram_chat_id", "999999")
+
+    async def _boom(text, bot=None):
+        raise RuntimeError("Telegram API unreachable")
+
+    monkeypatch.setattr(tg_mod, "send_alert", _boom)
+    assert tg_mod.send_alert_sync("important alert") is False

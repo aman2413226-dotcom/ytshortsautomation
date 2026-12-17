@@ -143,11 +143,13 @@ def print_status(queue: VideoQueue) -> None:
 
 def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> None:
     from core.hardening import cleanup_disk, default_expiry_iso, expire_stale_videos, retry_call
-    from publish.publisher import check_stuck_uploads, publish_next_approved
+    from publish.publisher import acquire_publisher_lock, check_stuck_uploads, publish_next_approved
     from publish.youtube_auth import is_youtube_configured
     from review.telegram_bot import send_alert_sync, send_preview_sync
 
-    check_stuck_uploads(queue)
+    with acquire_publisher_lock(queue.db_path.parent / "publisher.lock") as got_lock:
+        if got_lock:
+            check_stuck_uploads(queue)
 
     def hardened_producer() -> None:
         expire_stale_videos(queue)

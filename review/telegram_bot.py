@@ -130,11 +130,15 @@ async def send_alert(text: str, bot: Optional[Bot] = None) -> bool:
 
 
 def send_alert_sync(text: str) -> bool:
-    """Synchronous wrapper around `send_alert`."""
+    """Synchronous wrapper around `send_alert` that never raises on failure."""
     if not is_telegram_configured():
         log.warning("Telegram not configured — alert suppressed: %s", text)
         return False
-    return asyncio.run(send_alert(text))
+    try:
+        return asyncio.run(send_alert(text))
+    except Exception as exc:
+        log.warning("Failed to send Telegram alert (%s): %s", exc, text)
+        return False
 
 
 def _is_authorized(update: Update) -> bool:
