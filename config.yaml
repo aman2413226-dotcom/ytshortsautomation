@@ -26,7 +26,9 @@ video:
 
 voice:
   engine: "edge-tts"           # "piper" or "edge-tts"
-  edge_tts_voice: "en-US-GuyNeural"
+  edge_tts_voice: "en-US-AndrewMultilingualNeural"  # energetic narrator; alt: en-US-BrianMultilingualNeural
+  voice_rate: "+10%"           # faster Shorts pacing (e.g. "+10%", "+15%")
+  voice_pitch: "+2Hz"          # slight energy lift
   piper_model: "en_US-lessac-medium"
   speed: 1.0
 

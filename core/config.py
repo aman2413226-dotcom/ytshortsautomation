@@ -100,8 +100,10 @@ class Config:
         # ── Voice ─────────────────────────────────────────────────────────────
         self.voice_engine: str = self._y("voice", "engine", "edge-tts")
         self.edge_tts_voice: str = self._y(
-            "voice", "edge_tts_voice", "en-US-GuyNeural"
+            "voice", "edge_tts_voice", "en-US-AndrewMultilingualNeural"
         )
+        self.voice_rate: str = self._y("voice", "voice_rate", "+10%")
+        self.voice_pitch: str = self._y("voice", "voice_pitch", "+2Hz")
         self.piper_model: str = self._y("voice", "piper_model", "en_US-lessac-medium")
         self.voice_speed: float = self._y("voice", "speed", 1.0)
 
@@ -137,14 +139,13 @@ class Config:
         self.log_backup_count: int = self._y("logging", "backup_count", 3)
 
     # ── Helper ───────────────────────────────────────────────────────────────
-    def _y(self, *keys, default=None):
-        """Safely traverse nested YAML keys."""
-        node = self._yaml
-        for k in keys:
-            if not isinstance(node, dict):
-                return default
-            node = node.get(k, default)
-        return node if node is not None else default
+    def _y(self, section: str, key: str, default=None):
+        """Safely read a two-level YAML key."""
+        sec = self._yaml.get(section)
+        if not isinstance(sec, dict):
+            return default
+        val = sec.get(key, default)
+        return val if val is not None else default
 
     def validate(self) -> list[str]:
         """Return a list of missing required settings (empty = all good)."""
