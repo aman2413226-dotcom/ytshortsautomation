@@ -163,9 +163,13 @@ def start_scheduler(queue: VideoQueue, producer_seconds: int | None = None) -> N
         from fetch.downloader import download_trailer
         from script.metadata import generate_metadata
 
-        games = [g for g in discover_and_rank(queue, skip_recent=True) if g.trailer_url]
+        already_used = queue.queued_game_ids()
+        games = [
+            g for g in discover_and_rank(queue, skip_recent=True)
+            if g.trailer_url and g.game_id not in already_used
+        ]
         if not games:
-            log.warning("Producer: no eligible games with trailers found.")
+            log.warning("Producer: no new eligible games with trailers found.")
             return
 
         game = games[0]
@@ -433,13 +437,25 @@ def main(argv: list[str] | None = None) -> int:
                     "SELECT * FROM games WHERE game_id = ?", (args.game_id,)
                 ).fetchone()
             else:
-                row = conn.execute(
+                used = queue.queued_game_ids()
+                rows = conn.execute(
                     "SELECT * FROM games WHERE trailer_url IS NOT NULL AND trailer_url != '' "
-                    "ORDER BY score DESC LIMIT 1"
-                ).fetchone()
+                    "ORDER BY score DESC"
+                ).fetchall()
+                row = next(
+                    (
+                        r for r in rows
+                        if r["game_id"] not in used and not queue.was_recently_featured(r["game_id"])
+                    ),
+                    None,
+                )
 
         if row is None:
-            games = [g for g in discover_and_rank(queue) if g.trailer_url]
+            used = queue.queued_game_ids()
+            games = [
+                g for g in discover_and_rank(queue, skip_recent=True)
+                if g.trailer_url and g.game_id not in used
+            ]
             if not games:
                 print("No ranked game with a trailer URL found.", file=sys.stderr)
                 return 1
@@ -499,13 +515,25 @@ def main(argv: list[str] | None = None) -> int:
                     "SELECT * FROM games WHERE game_id = ?", (args.game_id,)
                 ).fetchone()
             else:
-                row = conn.execute(
+                used = queue.queued_game_ids()
+                rows = conn.execute(
                     "SELECT * FROM games WHERE trailer_url IS NOT NULL AND trailer_url != '' "
-                    "ORDER BY score DESC LIMIT 1"
-                ).fetchone()
+                    "ORDER BY score DESC"
+                ).fetchall()
+                row = next(
+                    (
+                        r for r in rows
+                        if r["game_id"] not in used and not queue.was_recently_featured(r["game_id"])
+                    ),
+                    None,
+                )
 
         if row is None:
-            games = [g for g in discover_and_rank(queue) if g.trailer_url]
+            used = queue.queued_game_ids()
+            games = [
+                g for g in discover_and_rank(queue, skip_recent=True)
+                if g.trailer_url and g.game_id not in used
+            ]
             if not games:
                 print("No ranked game with a trailer URL found.", file=sys.stderr)
                 return 1
@@ -584,6 +612,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         for st in (VideoStatus.FETCHED, VideoStatus.CLIPPED, VideoStatus.EDITED):
             queue.transition_status(vid, st)
+        queue.mark_featured(game.game_id)
         print(f"Rendered Short #{vid} ({meta['title']}) -> {output_path}")
         print(f"Thumbnail -> {thumb_path}")
     elif cmd == "send-review":

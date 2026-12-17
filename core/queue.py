@@ -286,6 +286,14 @@ class VideoQueue:
                 (game_id, _utc_now_iso()),
             )
 
+    def queued_game_ids(self) -> set[str]:
+        """Return all game_ids already present in `videos` (active, published, or failed)."""
+        with db_session(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT game_id FROM videos WHERE game_id IS NOT NULL"
+            ).fetchall()
+            return {row["game_id"] for row in rows if row["game_id"]}
+
     def was_recently_featured(self, game_id: str, days: Optional[int] = None) -> bool:
         """Return True if game_id was featured within the last `days` days."""
         window = days if days is not None else cfg.novelty_window_days
